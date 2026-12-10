@@ -1,40 +1,10 @@
-use std::{cell::RefCell, collections::HashSet, mem, os::raw::c_void};
+use std::{cell::RefCell, collections::HashSet, os::raw::c_void};
 
 use dreamluau_proc_macro::map_statics;
-use mlua::{
-    ffi::{lua_Debug, lua_getinfo, lua_tothread},
-    lua_State,
-    prelude::LuaResult,
-    Function, IntoLua, Lua,
-};
-
-use crate::state::exec_limit::set_privileged_execution;
+use mlua::Function;
 
 thread_local! {
     static MAIN_CHUNKS: RefCell<HashSet<*const c_void>> = RefCell::new(HashSet::default());
-}
-
-pub unsafe extern "C-unwind" fn get_entrypoint_function(lua: *mut lua_State) -> i32 {
-    let lua1 = lua_tothread(lua, -1);
-    let mut level = 1;
-    let mut ar: lua_Debug = mem::zeroed();
-    while lua_getinfo(lua1, level + 1, c"".as_ptr(), &mut ar) == 1 {
-        level += 1
-    }
-    lua_getinfo(lua1, level, c"f".as_ptr(), &mut ar)
-}
-
-pub fn get_entrypoint<'lua, T: IntoLua<'lua> + Clone>(
-    lua: &'lua Lua,
-    thread: &T,
-) -> LuaResult<*const c_void> {
-    set_privileged_execution(true);
-    let ret = lua
-        .named_registry_value::<Function>("get_entrypoint")
-        .and_then(|f| f.call::<T, Function>(thread.clone()))
-        .map(|f| f.to_pointer());
-    set_privileged_execution(false);
-    ret
 }
 
 #[map_statics(mut MAIN_CHUNKS)]

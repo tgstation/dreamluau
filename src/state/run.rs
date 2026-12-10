@@ -1,9 +1,8 @@
-use std::ptr;
-
 use meowtonin::{ByondError, ByondResult, ByondValue, ToByond};
 use mlua::{
     prelude::{LuaError, LuaValue},
-    FromLua, IntoLuaMulti, Lua, ThreadStatus, Variadic,
+    thread::ThreadStatus,
+    FromLua, IntoLuaMulti, Lua, Variadic,
 };
 
 use crate::value::{safe_convert_from_table, ByondObject, ConversionVariant, Value};
@@ -13,7 +12,7 @@ use super::{
     threads::{get_yielded_thread, pop_front_sleeping_thread, push_yielded_thread, NamedThread},
     usr::{pop_usr, push_usr},
     util::{
-        entrypoint::{get_entrypoint, insert_main_chunk, remove_main_chunk},
+        entrypoint::{insert_main_chunk, remove_main_chunk},
         traceback::{pop_traceback_func, push_traceback_func},
     },
 };
@@ -27,26 +26,35 @@ pub fn process_return_values(
         .map(|value| match value {
             LuaValue::Table(table) => safe_convert_from_table(lua, table).unwrap(),
             LuaValue::Function(ref f) => (
-                Value::from(format!(
+                Value(ByondValue::new_string_owned(format!(
                     "{}: {:p}",
                     f.info().name.unwrap_or(String::from("anonymous function")),
                     value.to_pointer()
-                )),
+                ))),
                 ConversionVariant::Function,
             ),
             LuaValue::Thread(_) => (
-                Value::from(format!("{:p}", value.to_pointer())),
+                Value(ByondValue::new_string_owned(format!(
+                    "{:p}",
+                    value.to_pointer()
+                ))),
                 ConversionVariant::Thread,
             ),
             LuaValue::UserData(ref ud) if !ud.is::<ByondObject>() => (
-                Value::from(format!("{:p}", value.to_pointer())),
+                Value(ByondValue::new_string_owned(format!(
+                    "{:p}",
+                    value.to_pointer()
+                ))),
                 ConversionVariant::Userdata,
             ),
-            LuaValue::Error(e) => (Value::from(e.to_string()), ConversionVariant::ErrorAsValue),
+            LuaValue::Error(e) => (
+                Value(ByondValue::new_string_owned(e.to_string())),
+                ConversionVariant::ErrorAsValue,
+            ),
             anything_else => match Value::from_lua(anything_else, lua) {
                 Ok(v) => (v, ConversionVariant::None),
                 Err(e) => (
-                    Value(e.to_string().to_byond().unwrap()),
+                    Value(ByondValue::new_string_owned(e.to_string())),
                     ConversionVariant::ConversionError,
                 ),
             },
@@ -60,42 +68,47 @@ pub fn process_return_values(
     ])
 }
 
-pub fn run_thread<'lua, A: IntoLuaMulti<'lua> + Clone>(
-    lua: &'lua Lua,
-    thread: &'lua NamedThread,
+pub fn run_thread<A: IntoLuaMulti + Clone>(
+    lua: &Lua,
+    thread: &NamedThread,
     args: A,
 ) -> ByondResult<ByondValue> {
     let name = thread.name.clone();
     push_traceback_func(lua, &thread.thread).map_err(ByondError::boxed)?;
     push_usr();
     increment_call_depth();
-    let result = thread.thread.resume::<A, Variadic<LuaValue>>(args);
+    let result = thread.thread.resume::<Variadic<LuaValue>>(args);
     decrement_call_depth();
     pop_usr();
     pop_traceback_func();
     if thread.thread.status() != ThreadStatus::Resumable {
-        remove_main_chunk(&get_entrypoint(lua, &thread.thread).unwrap_or(ptr::null()))
+        if let Some(ptr) = thread.main_chunk {
+            remove_main_chunk(&ptr);
+        }
     }
     let mut output = match result {
         Ok(return_values) => match thread.thread.status() {
-            ThreadStatus::Unresumable => vec![("status", "finished".to_byond().unwrap())],
+            ThreadStatus::Finished => vec![("status", ByondValue::new_string("finished"))],
             ThreadStatus::Resumable => {
                 match push_yielded_thread(lua, thread.to_owned()).map_err(ByondError::boxed)? {
                     Some(index) => vec![
-                        ("status", "yield".to_byond().unwrap()),
+                        ("status", ByondValue::new_string("yield")),
                         ("index", index.to_byond()?),
                     ],
-                    None => vec![("status", "sleep".to_byond().unwrap())],
+                    None => vec![("status", ByondValue::new_string("sleep"))],
                 }
             }
+            ThreadStatus::Running | ThreadStatus::Normal => unreachable!(
+                "Lua thread should not be running or normal after resume returns."
+            ),
             ThreadStatus::Error => unreachable!("Lua threads that raise an error during execution should not return Ok from resume."),
         }.into_iter().chain(process_return_values(lua, return_values)?).collect(),
         Err(e) => vec![
-            ("status", "error".to_byond().unwrap()),
-            ("message", e.to_string().to_byond().unwrap()),
+            ("status", ByondValue::new_string("error")),
+            ("message", ByondValue::new_string_owned(e.to_string())),
         ],
     };
-    output.extend([("name", name.to_byond().unwrap())]);
+    output.push(("name", ByondValue::new_string_owned(name)));
     output.to_byond()
 }
 
@@ -105,16 +118,18 @@ pub fn load(lua: &Lua, code: String, name: Option<String>) -> ByondResult<ByondV
         .set_name(&name)
         .into_function()
         .and_then(|func| {
+            let main_chunk = func.to_pointer();
             insert_main_chunk(&func);
-            lua.create_thread(func)
+            lua.create_thread(func).map(|thread| (thread, main_chunk))
         })
         .map_err(ByondError::boxed)
-        .and_then(|thread| {
+        .and_then(|(thread, main_chunk)| {
             run_thread(
                 lua,
                 &NamedThread {
                     name,
-                    thread: thread.into_owned(),
+                    thread,
+                    main_chunk: Some(main_chunk),
                 },
                 (),
             )
@@ -165,7 +180,8 @@ pub fn call(lua: &Lua, path: Vec<Value>, args: Vec<Value>) -> ByondResult<ByondV
                 .unwrap_or_else(|| format!("Function: {:p}", value_pointer));
             lua.create_thread(func).map(|thread| NamedThread {
                 name,
-                thread: thread.into_owned(),
+                thread,
+                main_chunk: None,
             })
         } else {
             unreachable!()

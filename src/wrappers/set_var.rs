@@ -1,9 +1,9 @@
 use std::cell::RefCell;
 
 use dreamluau_proc_macro::map_statics;
-use meowtonin::{byond_fn, call_global, ByondError, ByondResult, ByondValue, ToByond};
+use meowtonin::{byond_fn, call_global, ByondError, ByondResult, ByondValue, ByondValueType};
 
-use crate::types::{type_name_for_obj, VARS_TYPES};
+use crate::types::type_name_for_obj;
 
 use super::error::WrapperError;
 
@@ -32,24 +32,24 @@ fn get_set_var_wrapper() -> Option<String> {
 }
 
 pub fn wrapped_write_var(
-    target: &mut ByondValue,
-    var: String,
+    target: &ByondValue,
+    var: impl AsRef<str>,
     value: &ByondValue,
 ) -> ByondResult<()> {
     if let Some(wrapper) = get_set_var_wrapper() {
-        var.to_byond()
-            .and_then(|ref var_as_value| call_global(wrapper, [target, var_as_value, value]))
+        let var_as_value = ByondValue::new_string(var.as_ref());
+        call_global(wrapper, [target, &var_as_value, value])
     } else {
         target.write_var(var, value)
     }
 }
 
-pub fn wrapped_write_list_index<K: ToByond, V: ToByond>(
-    target: &mut ByondValue,
-    index: K,
-    value: V,
+pub fn wrapped_write_list_index(
+    target: &ByondValue,
+    index: &ByondValue,
+    value: &ByondValue,
 ) -> ByondResult<()> {
-    if VARS_TYPES.contains(&target.get_type().0) && get_set_var_wrapper().is_some() {
+    if ByondValueType::VARS_TYPES.contains(&target.get_type()) && get_set_var_wrapper().is_some() {
         Err(ByondError::boxed(WrapperError::Forbidden {
             action: format!("direct modification of {} lists", type_name_for_obj(target)),
             wrapper: "var set".into(),

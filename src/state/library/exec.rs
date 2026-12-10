@@ -19,8 +19,10 @@ use super::LuaModule;
 pub struct ExecModule;
 
 impl ExecModule {
-    fn exec_limit(lua: &'_ Lua) -> LuaResult<LuaValue<'_>> {
-        get_execution_limit()
+    fn exec_limit(lua: &Lua) -> LuaResult<LuaValue> {
+        lua.named_registry_value::<Option<f32>>("exec_limit")?
+            .map(Duration::from_secs_f32)
+            .or_else(get_execution_limit)
             .as_ref()
             .map(Duration::as_millis)
             .map(i32::try_from)
@@ -30,7 +32,7 @@ impl ExecModule {
             .and_then(|opt| opt.into_lua(lua))
     }
 
-    fn exec_time(lua: &'_ Lua) -> LuaResult<LuaValue<'_>> {
+    fn exec_time(lua: &Lua) -> LuaResult<LuaValue> {
         get_execution_time()
             .map(i32::try_from)
             .transpose()

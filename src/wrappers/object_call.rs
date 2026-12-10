@@ -29,22 +29,15 @@ fn get_object_call_wrapper() -> Option<String> {
     object_call_wrapper.clone()
 }
 
-pub fn wrapped_object_call<S: AsRef<str>, A: IntoIterator<Item = T> + ToByond, T: ToByond>(
+pub fn wrapped_object_call(
     object: &ByondValue,
-    proc: S,
-    args: A,
+    proc: &str,
+    args: Vec<Value>,
 ) -> ByondResult<Value> {
     if let Some(wrapper) = get_object_call_wrapper() {
-        args.to_byond().and_then(|args_as_value| {
-            call_global(
-                wrapper,
-                [
-                    object.clone(),
-                    proc.as_ref().to_byond().unwrap(),
-                    args_as_value,
-                ],
-            )
-        })
+        let proc_value = ByondValue::new_string(proc);
+        let args_as_value = args.to_byond()?;
+        call_global(wrapper, [object, &proc_value, &args_as_value])
     } else {
         object.call(proc, args)
     }

@@ -1,9 +1,12 @@
-use mlua::OwnedThread;
+use std::os::raw::c_void;
+
+use mlua::Thread;
 
 #[derive(Clone)]
 pub struct NamedThread {
     pub(crate) name: String,
-    pub(crate) thread: OwnedThread,
+    pub(crate) thread: Thread,
+    pub(crate) main_chunk: Option<*const c_void>,
 }
 
 use std::collections::VecDeque;
@@ -14,10 +17,7 @@ use mlua::{
     AppDataRef, AppDataRefMut, Lua,
 };
 
-use super::{
-    sleep::take_sleep_flag,
-    util::entrypoint::{get_entrypoint, remove_main_chunk},
-};
+use super::{sleep::take_sleep_flag, util::entrypoint::remove_main_chunk};
 #[derive(Default)]
 pub struct Threads {
     pub yields: Vec<Option<NamedThread>>,
@@ -56,7 +56,7 @@ pub fn push_yielded_thread(lua: &Lua, thread: NamedThread) -> LuaResult<Option<u
     }
 }
 
-pub fn next_yield_index(lua: &'_ Lua) -> LuaResult<LuaValue<'_>> {
+pub fn next_yield_index(lua: &Lua) -> LuaResult<LuaValue> {
     let storage = get_thread_storage(lua);
     let yields = &storage.yields;
     yields
@@ -107,7 +107,7 @@ pub fn list_threads(lua: &Lua) -> ByondResult<ThreadList> {
             storage
                 .yields
                 .iter()
-                .map(|opt| opt.as_ref().map(|NamedThread { name, thread: _ }| name))
+                .map(|opt| opt.as_ref().map(|t| &t.name))
                 .enumerate()
                 .filter_map(|(i, opt)| {
                     opt.map(|name| {
@@ -124,7 +124,7 @@ pub fn list_threads(lua: &Lua) -> ByondResult<ThreadList> {
             storage
                 .sleeps
                 .iter()
-                .map(|NamedThread { name, thread: _ }| name)
+                .map(|t| &t.name)
                 .enumerate()
                 .map(|(i, name)| {
                     Ok(vec![
@@ -143,7 +143,6 @@ pub fn nuke_main_chunks(lua: &Lua) {
         .sleeps
         .iter()
         .chain(storage.yields.iter().filter_map(|o| o.as_ref()))
-        .map(|thread| get_entrypoint(lua, &thread.thread))
-        .filter_map(Result::ok)
+        .filter_map(|thread| thread.main_chunk)
         .for_each(|f| remove_main_chunk(&f));
 }

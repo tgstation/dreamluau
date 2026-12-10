@@ -1,13 +1,13 @@
 use dreamluau_proc_macro::map_statics;
-use meowtonin::{byond_fn, ByondError, ByondResult, ByondValue, FromByond};
+use meowtonin::{byond_fn, ByondError, ByondResult, ByondValue};
 use mlua::{
     ffi::{
         luaL_Strbuf, luaL_addchar, luaL_addlstring, luaL_buffinit, luaL_pushresult, lua_Debug,
-        lua_getargument, lua_getinfo, lua_mainthread, lua_topointer, lua_tothread, lua_xmove,
+        lua_getargument, lua_getinfo, lua_pop, lua_topointer, lua_tothread, lua_xmove,
     },
     lua_State,
     prelude::{LuaResult, LuaValue},
-    Function, Lua, OwnedFunction, OwnedThread,
+    Function, Lua, Thread,
 };
 use std::{
     cell::RefCell,
@@ -20,7 +20,7 @@ use crate::value::ByondObject;
 use super::{super::exec_limit::set_privileged_execution, entrypoint::is_main_chunk};
 
 thread_local! {
-    static TRACEBACK_STACK: RefCell<Vec<OwnedFunction>> = const {RefCell::new(vec![])};
+    static TRACEBACK_STACK: RefCell<Vec<Function>> = const {RefCell::new(vec![])};
 }
 
 /// Produces a traceback of the passed in thread, formatted the same way BYOND formats runtime stack traces.
@@ -28,8 +28,7 @@ thread_local! {
 /// Ignores C functions and lua functions defined by the `mlua` dependency, because our entrypoints and userdata hooks should be considered transparent.
 pub unsafe extern "C-unwind" fn dm_traceback(lua: *mut lua_State) -> i32 {
     let lua1 = lua_tothread(lua, -1);
-    let main = lua_mainthread(lua);
-    let main_struct = Lua::init_from_ptr(main);
+    let lua_struct = Lua::get_or_init_from_ptr(lua);
 
     let mut buf: luaL_Strbuf = mem::zeroed();
     let mut ar: lua_Debug = mem::zeroed();
@@ -39,9 +38,14 @@ pub unsafe extern "C-unwind" fn dm_traceback(lua: *mut lua_State) -> i32 {
     let mut add_newline = false;
     while lua_getinfo(lua1, level, what.as_ptr(), &mut ar) == 1 {
         let fptr = lua_topointer(lua1, -1);
+        lua_pop(lua1, 1);
         let fsrc = (!ar.source.is_null()).then(|| CStr::from_ptr(ar.source));
         if CStr::from_ptr(ar.what).to_string_lossy() == "C"
-            || fsrc.is_some_and(|src| src.to_string_lossy().starts_with("__mlua"))
+            || fsrc.is_some_and(|src| {
+                src.to_string_lossy()
+                    .trim_start_matches('=')
+                    .starts_with("__mlua")
+            })
         {
             level += 1;
             continue;
@@ -79,16 +83,27 @@ pub unsafe extern "C-unwind" fn dm_traceback(lua: *mut lua_State) -> i32 {
         luaL_addchar(&mut buf, b'(' as i8);
         let mut arg = 1;
         while lua_getargument(lua1, level, arg) == 1 {
+            // Pop the argument before touching `buf`, because `lua1` can be the
+            // same state `luaL_Strbuf` uses on the stack.
+            let arg_value = lua_struct.exec_raw_lua(|rawlua| {
+                lua_xmove(lua1, rawlua.state(), 1);
+                rawlua.pop_value()
+            });
             if arg > 1 {
                 luaL_addlstring(&mut buf, ", ".as_ptr() as *const i8, 2);
             }
-            lua_xmove(lua1, main, 1);
-            let arg_string = match main_struct.pop_value() {
+            let arg_string = match arg_value {
                 LuaValue::Nil => b"null".to_vec(),
                 LuaValue::UserData(u) if u.is::<ByondObject>() => {
                     let obj = &u.borrow::<ByondObject>().unwrap().0;
-                    let mut ostring = CString::from_byond(obj.clone())
-                        .map(CString::into_bytes)
+                    let mut ostring = obj
+                        .get_string_bytes()
+                        .map(|mut bytes| {
+                            if let Some(end) = bytes.iter().position(|&b| b == 0) {
+                                bytes.truncate(end);
+                            }
+                            bytes
+                        })
                         .unwrap_or_else(|_| b"???".to_vec());
                     if ostring.len() >= 30 {
                         ostring.truncate(30);
@@ -102,7 +117,7 @@ pub unsafe extern "C-unwind" fn dm_traceback(lua: *mut lua_State) -> i32 {
                     ostring
                 }
                 LuaValue::String(s) => {
-                    let mut bytes: Vec<u8> = s.as_bytes().into();
+                    let mut bytes = s.as_bytes().to_vec();
                     if bytes.len() >= 30 {
                         bytes.truncate(30);
                         bytes.extend(b"...");
@@ -138,11 +153,10 @@ pub unsafe extern "C-unwind" fn dm_traceback(lua: *mut lua_State) -> i32 {
 }
 
 #[map_statics(mut TRACEBACK_STACK)]
-pub fn push_traceback_func(lua: &Lua, thread: &OwnedThread) -> LuaResult<()> {
+pub fn push_traceback_func(lua: &Lua, thread: &Thread) -> LuaResult<()> {
     traceback_stack.push(
         lua.named_registry_value::<Function>("dm_traceback")?
-            .bind(thread)?
-            .into_owned(),
+            .bind(thread)?,
     );
     Ok(())
 }
@@ -160,8 +174,8 @@ pub fn get_traceback(index: usize) -> ByondResult<ByondValue> {
     } else {
         set_privileged_execution(true); // We don't want the traceback function to fall afoul of the execution limit.
         let ret = traceback_stack[traceback_stack.len() - index]
-            .call::<_, String>(())
-            .map(ByondValue::new_string)
+            .call::<String>(())
+            .map(ByondValue::new_string_owned)
             .map_err(ByondError::boxed);
         set_privileged_execution(false);
         ret

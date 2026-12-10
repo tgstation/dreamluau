@@ -39,16 +39,8 @@ pub fn print(state_id: i32, args: Variadic<Value>) -> LuaResult<()> {
     get_print_wrapper()
         .ok_or_else(|| LuaError::external(WrapperError::NoWrapper("print")))
         .and_then(|wrapper| {
-            call_global(
-                wrapper,
-                [
-                    state_id.to_byond().map(Value).into_printed_external()?,
-                    args.to_vec()
-                        .to_byond()
-                        .map(Value)
-                        .into_printed_external()?,
-                ],
-            )
-            .into_printed_external()
+            let state_val = state_id.to_byond().into_printed_external()?;
+            let args_list = args.as_slice().to_byond().into_printed_external()?;
+            call_global(wrapper, [&state_val, &args_list]).into_printed_external()
         })
 }

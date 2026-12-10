@@ -188,7 +188,7 @@
  * 
  * @param state the handle to the state
  * @param index the index of the thread in the state's yielded threads list
- * @param ...arguments arguments that will be returned by the `coroutine.yield` that yielded the thread
+ * @param arguments an optional list of arguments that will be returned by the `coroutine.yield` that yielded the thread
  * 
  * @return an associative list containing result information as specified above
  */
@@ -199,7 +199,7 @@
  * 
  * @param state the handle to the state
  * @param function a list of nested indices from the global table to the specified function
- * @param ...arguments arguments to pass to the function
+ * @param arguments an optional list of arguments to pass to the function
  * 
  * @return an associative list containing result information as specified above
  */
@@ -293,11 +293,11 @@
  * Hard deleting an object without clearing userdata corresponding to it leaves the userdata to become associated with
  * the next DM object to receive the old object's reference ID, which may be undesirable behavior.
  * 
- * @param args... the objects to disassociate from userdata.
+ * @param refs a list of objects to disassociate from userdata.
  * 
  * @return null on success
  */
-#define DREAMLUAU_CLEAR_REF_USERDATA(args...) DREAMLUAU_CALL(clear_ref_userdata)(##args)
+#define DREAMLUAU_CLEAR_REF_USERDATA(refs) DREAMLUAU_CALL(clear_ref_userdata)((refs))
 
 /**
  * Sets a state's execution limit override, in milliseconds.
@@ -308,7 +308,7 @@
  * 
  * @return null on success
  */
-#define DREAMLUAU_SET_EXECUTION_LIMIT_MILLIS(state, limit) DREAMLUAU_CALL(set_execution_limit_millis)((state), (limit))
+#define DREAMLUAU_SET_STATE_EXECUTION_LIMIT_MILLIS(state, limit) DREAMLUAU_CALL(set_state_execution_limit_millis)((state), (limit))
 
 /**
  * Sets a state's execution limit override, in seconds.
@@ -319,7 +319,7 @@
  * 
  * @return null on success
  */
-#define DREAMLUAU_SET_EXECUTION_LIMIT_SECS(state, limit) DREAMLUAU_CALL(set_execution_limit_secs)((state), (limit))
+#define DREAMLUAU_SET_STATE_EXECUTION_LIMIT_SECS(state, limit) DREAMLUAU_CALL(set_state_execution_limit_secs)((state), (limit))
 
 /**
  * Clears a state's execution limit override, returning control of its execution to the global limit.
@@ -328,7 +328,7 @@
  * 
  * @return null on success
  */
-#define DREAMLUAU_CLEAR_EXECUTION_LIMIT(state) DREAMLUAU_CALL(clear_execution_limit)((state))
+#define DREAMLUAU_CLEAR_STATE_EXECUTION_LIMIT(state) DREAMLUAU_CALL(clear_state_execution_limit)((state))
 
 /proc/_hascall(object, procname)
     return hascall(object, procname)

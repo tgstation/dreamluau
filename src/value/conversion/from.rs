@@ -5,13 +5,13 @@ use mlua::{
     Table,
 };
 
-use meowtonin::{ByondResult, ByondValue, FromByond, ToByond};
+use meowtonin::{ByondError, ByondResult, ByondValue, FromByond, ToByond};
 
-use std::{collections::HashSet, ffi::CString, os::raw::c_void};
-
-use std::collections::HashMap;
-
-use std::cmp::Ordering;
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    os::raw::c_void,
+};
 
 use crate::traits::AsPrintedExternalResult;
 
@@ -83,7 +83,7 @@ pub fn convert_from_table_impl(
         ByondValue::new_list()
             .into_printed_external()
             .map(Value)
-            .and_then(|Value(mut list)| {
+            .and_then(|Value(list)| {
                 visited.insert(ptr, Value(list.clone()));
                 let mut variants: Vec<Option<ConversionKVP>> = vec![];
                 let mut key_error_messages: HashSet<String> = HashSet::new();
@@ -122,39 +122,48 @@ pub fn convert_from_table_impl(
                 });
                 // Set the length of the list to the largest integer key of the table.
                 // Writing to a list by integer index requires that the index be in the interval [1,len]
-                match list.write_var("len", max_integer_index) {
-                    Ok(()) => {
-                        if safe {
-                            variants.resize_with(max_integer_index as usize, || None)
+                if max_integer_index > 0 {
+                    match list.write_var("len", max_integer_index) {
+                        Ok(()) => {
+                            if safe {
+                                variants.resize_with(max_integer_index as usize, || None)
+                            }
                         }
-                    }
-                    Err(_) if safe => (),
-                    Err(e) => return Err(e).into_printed_external(),
-                };
+                        Err(_) if safe => (),
+                        Err(e) => return Err(e).into_printed_external(),
+                    };
+                }
                 pairs
                     .into_iter()
-                    .try_fold(Value(list), |Value(mut list), (key, value)| {
+                    .try_fold(Value(list), |Value(list), (key, value)| {
                         let (key, key_variant) = match key {
                             LuaValue::Table(t) => convert_from_table_impl(lua, t, safe, visited)?,
                             LuaValue::Function(ref f) if safe => (
-                                Value::from(format!(
+                                Value(ByondValue::new_string_owned(format!(
                                     "{}: {:p}",
                                     f.info().name.unwrap_or(String::from("anonymous function")),
                                     key.to_pointer()
-                                )),
+                                ))),
                                 ConversionVariant::Function,
                             ),
                             LuaValue::Thread(_) if safe => (
-                                Value::from(format!("{:p}", key.to_pointer())),
+                                Value(ByondValue::new_string_owned(format!(
+                                    "{:p}",
+                                    key.to_pointer()
+                                ))),
                                 ConversionVariant::Thread,
                             ),
                             LuaValue::UserData(ref ud) if !ud.is::<ByondObject>() && safe => (
-                                Value::from(format!("{:p}", key.to_pointer())),
+                                Value(ByondValue::new_string_owned(format!(
+                                    "{:p}",
+                                    key.to_pointer()
+                                ))),
                                 ConversionVariant::Userdata,
                             ),
-                            LuaValue::Error(e) if safe => {
-                                (Value::from(e.to_string()), ConversionVariant::ErrorAsValue)
-                            }
+                            LuaValue::Error(e) if safe => (
+                                Value(ByondValue::new_string_owned(e.to_string())),
+                                ConversionVariant::ErrorAsValue,
+                            ),
                             anything_else => match Value::from_lua(anything_else, lua) {
                                 Ok(v) => (v, ConversionVariant::None),
                                 Err(e) if safe => {
@@ -164,7 +173,7 @@ pub fn convert_from_table_impl(
                                     }
                                     key_error_messages.insert(err_string.clone());
                                     (
-                                        Value(ByondValue::new_string(err_string)),
+                                        Value(ByondValue::new_string_owned(err_string)),
                                         ConversionVariant::ConversionError,
                                     )
                                 }
@@ -174,34 +183,41 @@ pub fn convert_from_table_impl(
                         let (value, value_variant) = match value {
                             LuaValue::Table(t) => convert_from_table_impl(lua, t, safe, visited)?,
                             LuaValue::Function(ref f) if safe => (
-                                Value::from(format!(
+                                Value(ByondValue::new_string_owned(format!(
                                     "{}: {:p}",
                                     f.info().name.unwrap_or(String::from("anonymous function")),
                                     value.to_pointer()
-                                )),
+                                ))),
                                 ConversionVariant::Function,
                             ),
                             LuaValue::Thread(_) if safe => (
-                                Value::from(format!("{:p}", value.to_pointer())),
+                                Value(ByondValue::new_string_owned(format!(
+                                    "{:p}",
+                                    value.to_pointer()
+                                ))),
                                 ConversionVariant::Thread,
                             ),
                             LuaValue::UserData(ref ud) if !ud.is::<ByondObject>() && safe => (
-                                Value::from(format!("{:p}", value.to_pointer())),
+                                Value(ByondValue::new_string_owned(format!(
+                                    "{:p}",
+                                    value.to_pointer()
+                                ))),
                                 ConversionVariant::Userdata,
                             ),
-                            LuaValue::Error(e) if safe => {
-                                (Value::from(e.to_string()), ConversionVariant::ErrorAsValue)
-                            }
+                            LuaValue::Error(e) if safe => (
+                                Value(ByondValue::new_string_owned(e.to_string())),
+                                ConversionVariant::ErrorAsValue,
+                            ),
                             anything_else => match Value::from_lua(anything_else, lua) {
                                 Ok(v) => (v, ConversionVariant::None),
                                 Err(e) if safe => (
-                                    Value(ByondValue::new_string(e.to_string())),
+                                    Value(ByondValue::new_string_owned(e.to_string())),
                                     ConversionVariant::ConversionError,
                                 ),
                                 Err(e) => return Err(e).into_printed_external(),
                             },
                         };
-                        list.write_list_index(key.clone(), value)
+                        list.write_list_index(&key, value)
                             .or_else(|e| {
                                 if safe {
                                     Ok(())
@@ -243,7 +259,7 @@ pub fn convert_from_table_impl(
             .or_else(|e| {
                 if safe {
                     Ok((
-                        Value(ByondValue::new_string(e.to_string())),
+                        Value(ByondValue::new_string_owned(e.to_string())),
                         ConversionVariant::ConversionError,
                     ))
                 } else {
@@ -253,23 +269,26 @@ pub fn convert_from_table_impl(
     }
 }
 
-impl<'lua> FromLua<'lua> for Value {
-    fn from_lua(value: LuaValue<'lua>, lua: &'lua Lua) -> LuaResult<Self> {
+impl FromLua for Value {
+    fn from_lua(value: LuaValue, lua: &Lua) -> LuaResult<Self> {
         match value {
             LuaValue::Nil => Ok(Self(ByondValue::NULL)),
             LuaValue::Boolean(b) => Ok(Self(b.to_byond().unwrap())),
             LuaValue::Integer(n) => n.to_byond().map(Self).into_printed_external(),
-            LuaValue::Number(n) => (n as f32).to_byond().map(Self).into_printed_external(),
-            LuaValue::String(s) => CString::new(s.as_bytes())
-                .map(ByondValue::new_string)
-                .map(Self)
-                .map_err(LuaError::external),
+            LuaValue::Number(n) => Ok(Self(ByondValue::new_num(n as f32))),
+            LuaValue::String(s) => {
+                let bytes = s.as_bytes();
+                if bytes.contains(&0) {
+                    return Err(LuaError::external(ByondError::InteriorNul));
+                }
+                Ok(Self(ByondValue::new_string(&*bytes)))
+            }
             LuaValue::UserData(u) if u.is::<ByondObject>() => {
                 u.borrow::<ByondObject>().map(|r| Value(r.0.clone()))
             }
             LuaValue::UserData(_) => Err(LuaError::FromLuaConversionError {
                 from: "destructed userdata",
-                to: "BYOND value",
+                to: String::from("BYOND value"),
                 message: Some(String::from(
                     "The associated object has been cleared from lua memory",
                 )),
@@ -279,10 +298,10 @@ impl<'lua> FromLua<'lua> for Value {
                 .to_byond()
                 .map(Self)
                 .into_printed_external(),
-            LuaValue::Error(e) => Ok(Self(e.to_string().to_byond().unwrap())),
+            LuaValue::Error(e) => Ok(Self(ByondValue::new_string_owned(e.to_string()))),
             anything_else => Err(LuaError::FromLuaConversionError {
                 from: anything_else.type_name(),
-                to: "BYOND value",
+                to: String::from("BYOND value"),
                 message: Some(String::from("Unsupported value type")),
             }),
         }

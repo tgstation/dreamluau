@@ -13,27 +13,26 @@ mod list;
 mod package;
 mod pointer;
 pub use global::GlobalModule;
-pub use package::PackageModule;
 
-pub fn fill_table_from<'lua, K, V, I>(table: &Table<'lua>, i: I) -> LuaResult<()>
+pub fn fill_table_from<K, V, I>(table: &Table, i: I) -> LuaResult<()>
 where
-    K: IntoLua<'lua>,
-    V: IntoLua<'lua>,
+    K: IntoLua,
+    V: IntoLua,
     I: IntoIterator<Item = (K, V)>,
 {
     i.into_iter()
         .try_for_each(|(key, value)| table.raw_set(key, value))
 }
 
-pub fn create_metafields<'lua, I, F>(
-    lua: &'lua Lua,
+pub fn create_metafields<I, F>(
+    lua: &Lua,
     metafields: I,
-    fallback_getter: Option<LuaValue<'lua>>,
-    fallback_setter: Option<LuaValue<'lua>>,
-) -> LuaResult<HashMap<&'static str, LuaValue<'lua>>>
+    fallback_getter: Option<LuaValue>,
+    fallback_setter: Option<LuaValue>,
+) -> LuaResult<HashMap<&'static str, LuaValue>>
 where
     I: IntoIterator<Item = (String, F)>,
-    F: Fn(&'lua Lua) -> LuaResult<LuaValue<'lua>> + 'static,
+    F: Fn(&Lua) -> LuaResult<LuaValue> + 'static,
 {
     let metafields: HashMap<String, F> = HashMap::from_iter(metafields);
     let reserved_names = metafields
@@ -53,9 +52,8 @@ where
                 }
             })
             .and_then(|f| f.bind(v)),
-        None => lua.create_function(|_, (this, index): (Table, LuaValue)| {
-            this.raw_get::<_, LuaValue>(index)
-        }),
+        None => lua
+            .create_function(|_, (this, index): (Table, LuaValue)| this.raw_get::<LuaValue>(index)),
     }?;
     let fallback_setter = match fallback_setter {
         Some(v) => lua
@@ -100,12 +98,12 @@ where
                 move |_, (fallback, this, index, value): (Function, Table, LuaValue, LuaValue)| {
                     if let LuaValue::String(index) = index.clone() {
                         if let Ok(i) = index.to_str() {
-                            if reserved_names.contains(&String::from(i)) {
+                            if reserved_names.iter().any(|name| name == &*i) {
                                 return Ok(());
                             }
                         }
                     }
-                    fallback.call::<_, ()>((this, index, value))
+                    fallback.call::<()>((this, index, value))
                 },
             )
             .and_then(|f| f.bind(fallback_setter))
@@ -115,11 +113,11 @@ where
     .into())
 }
 
-type MetafieldFn = dyn for<'lua> Fn(&'lua Lua) -> LuaResult<LuaValue<'lua>>;
+type MetafieldFn = dyn Fn(&Lua) -> LuaResult<LuaValue>;
 type MetafieldItems = Vec<(String, Box<MetafieldFn>)>;
 
 pub trait LuaModule {
-    fn create_items<'lua>(&self, _: &'lua Lua) -> LuaResult<Vec<(&str, LuaValue<'lua>)>> {
+    fn create_items(&self, _: &Lua) -> LuaResult<Vec<(&str, LuaValue)>> {
         Ok(Vec::default())
     }
 
@@ -131,14 +129,11 @@ pub trait LuaModule {
         None
     }
 
-    fn create_metamethods<'lua>(
-        &self,
-        _: &'lua Lua,
-    ) -> LuaResult<HashMap<&'static str, LuaValue<'lua>>> {
+    fn create_metamethods(&self, _: &Lua) -> LuaResult<HashMap<&'static str, LuaValue>> {
         Ok(HashMap::new())
     }
 
-    fn populate_table<'lua>(&self, table: &Table<'lua>, lua: &'lua Lua) -> LuaResult<()> {
+    fn populate_table(&self, table: &Table, lua: &Lua) -> LuaResult<()> {
         fill_table_from(table, self.create_items(lua)?)?;
         let mut metamethods = self.create_metamethods(lua)?;
         if let Some(metafield_items) = self.create_metafield_items() {
@@ -151,15 +146,15 @@ pub trait LuaModule {
             metamethods.extend(metafield_metamethods)
         }
         let metatable = lua.create_table()?;
-        table.set_metatable(Some(metatable.clone()));
+        table.set_metatable(Some(metatable.clone()))?;
         table.set_readonly(self.is_readonly());
         fill_table_from(&metatable, metamethods)?;
         Ok(())
     }
 }
 
-impl<'lua> IntoLua<'lua> for &dyn LuaModule {
-    fn into_lua(self, lua: &'lua Lua) -> LuaResult<LuaValue<'lua>> {
+impl IntoLua for &dyn LuaModule {
+    fn into_lua(self, lua: &Lua) -> LuaResult<LuaValue> {
         lua.create_table().and_then(|table| {
             self.populate_table(&table, lua)?;
             Ok(LuaValue::Table(table))

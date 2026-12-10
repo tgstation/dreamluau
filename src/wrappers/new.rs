@@ -31,25 +31,15 @@ fn get_new_wrapper() -> Option<String> {
     new_wrapper.clone()
 }
 
-pub fn wrapped_new<S: Into<String>, A: IntoIterator<Item = T> + ToByond, T: ToByond>(
-    typepath: S,
-    args: A,
-) -> ByondResult<Value> {
+pub fn wrapped_new(typepath: String, args: Vec<Value>) -> ByondResult<Value> {
     if let Some(wrapper) = get_new_wrapper() {
-        args.to_byond().and_then(|args_as_value| {
-            call_global(
-                wrapper,
-                [typepath.into().to_byond().unwrap(), args_as_value],
-            )
-        })
-    } else {
-        ByondValue::new(
-            typepath,
-            args.into_iter()
-                .map(|t| t.to_byond())
-                .collect::<ByondResult<Vec<ByondValue>>>()?
-                .as_slice(),
+        let args_as_value = args.to_byond()?;
+        call_global(
+            wrapper,
+            [ByondValue::new_string_owned(typepath), args_as_value],
         )
-        .map(Value)
+    } else {
+        let raw_args: Vec<ByondValue> = args.into_iter().map(|Value(v)| v).collect();
+        ByondValue::new(typepath, raw_args).map(Value)
     }
 }

@@ -215,3 +215,17 @@ simple_test!(reading);
 simple_test!(writing);
 
 simple_test!(variants);
+
+simple_test!(clear_ref_userdata);
+
+simple_test!(refcount_borrowing);
+
+simple_test!(pointers);
+
+simple_test!(pseudo_lists);
+
+simple_test!(execution_limits);
+
+simple_test!(traceback);
+
+simple_test!(require_module);

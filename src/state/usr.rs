@@ -12,8 +12,8 @@ thread_local! {
 /// As such, `usr` should be passed into this function from DM to ensure it can be read from lua.
 #[map_statics(mut USR)]
 #[byond_fn]
-pub fn set_usr(new_usr: ByondValue) {
-    usr.replace(new_usr);
+pub fn set_usr(new_usr: &ByondValue) {
+    usr.replace(new_usr.clone());
 }
 
 #[map_statics(mut USR, mut USR_STACK)]
@@ -28,5 +28,5 @@ pub fn pop_usr() {
 
 #[map_statics(USR_STACK)]
 pub fn peek_usr() -> Option<ByondValue> {
-    usr_stack.iter().filter_map(|opt| opt.clone()).next_back()
+    usr_stack.iter().rev().find_map(|opt| opt.as_ref()).cloned()
 }

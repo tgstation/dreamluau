@@ -3,18 +3,18 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-use mlua::{prelude::LuaResult, Function, Lua, OwnedFunction, Variadic};
+use mlua::{prelude::LuaResult, Function, Lua, Variadic};
 
 use crate::{traits::AsPrintedExternalResult, wrappers::wrapped_object_call};
 
 use crate::value::Value;
 
-/// Wrapper struct to differentiate cached object functions from cached global functions, as internally, both are `HashMap<String, OwnedFunction>`
+/// Wrapper struct to differentiate cached object functions from cached global functions, as internally, both are `HashMap<String, Function>`
 #[derive(Default)]
-pub struct ObjectFnMap(HashMap<String, OwnedFunction>);
+pub struct ObjectFnMap(HashMap<String, Function>);
 
 impl Deref for ObjectFnMap {
-    type Target = HashMap<String, OwnedFunction>;
+    type Target = HashMap<String, Function>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -30,7 +30,7 @@ impl DerefMut for ObjectFnMap {
 /// Gets or creates a lua function that calls the specified proc on the object passed as its first argument.
 ///
 /// Used in object indexing for object function calls of the form `object:proc()`
-pub fn object_proccall_function(lua: &Lua, proc: String) -> LuaResult<OwnedFunction> {
+pub fn object_proccall_function(lua: &Lua, proc: String) -> LuaResult<Function> {
     lua.app_data_mut::<ObjectFnMap>()
         .or_else(|| {
             lua.set_app_data::<ObjectFnMap>(ObjectFnMap::default());
@@ -42,10 +42,9 @@ pub fn object_proccall_function(lua: &Lua, proc: String) -> LuaResult<OwnedFunct
             } else {
                 let proc_name = proc.clone();
                 lua.create_function(move |_, (Value(this), args): (_, Variadic<Value>)| {
-                    wrapped_object_call(&this, proc_name.clone(), args.to_vec())
+                    wrapped_object_call(&this, &proc_name, args.into_iter().collect())
                         .into_printed_external()
                 })
-                .map(Function::into_owned)
                 .inspect(|func| {
                     map.insert(proc.clone(), func.clone());
                 })

@@ -1,13 +1,17 @@
 use std::collections::HashMap;
 
 use mlua::{
+    chunk::ChunkMode,
     prelude::{LuaResult, LuaValue},
-    Function, IntoLua, Lua, Variadic,
+    IntoLua, Lua, Variadic,
 };
 
 use crate::{state::sleep::sleep, value::Value, wrappers::print};
 
-use super::{dm::DmModule, exec::ExecModule, list::ListModule, pointer::PointerModule, LuaModule};
+use super::{
+    dm::DmModule, exec::ExecModule, list::ListModule, package::PackageModule,
+    pointer::PointerModule, LuaModule,
+};
 
 /// Struct that appends the global table with global modules and functions that wouldn't fit any better within a specific module.
 ///
@@ -15,18 +19,25 @@ use super::{dm::DmModule, exec::ExecModule, list::ListModule, pointer::PointerMo
 pub struct GlobalModule(pub i32);
 
 impl LuaModule for GlobalModule {
-    fn create_items<'lua>(&self, lua: &'lua Lua) -> LuaResult<Vec<(&str, LuaValue<'lua>)>> {
+    fn create_items(&self, lua: &Lua) -> LuaResult<Vec<(&str, LuaValue)>> {
         let id = self.0;
         let id1 = self.0;
         let isolate = lua.named_registry_value::<bool>("isolated")?;
         let mut items = vec![
             (
                 "loadstring",
-                Function::wrap(|lua, code: String| {
+                lua.create_function(|lua, code: String| {
                     lua.load(if code.is_empty() { " ".into() } else { code })
+                        .set_name("=(loadstring)")
+                        .set_mode(ChunkMode::Text)
                         .into_function()
-                })
+                })?
                 .into_lua(lua)?,
+            ),
+            ("package", PackageModule::register(lua)?),
+            (
+                "require",
+                lua.create_function(PackageModule::require)?.into_lua(lua)?,
             ),
             (
                 "sleep",
@@ -34,7 +45,8 @@ impl LuaModule for GlobalModule {
             ),
             (
                 "print",
-                Function::wrap(move |_, args: Variadic<Value>| print(id1, args)).into_lua(lua)?,
+                lua.create_function(move |_, args: Variadic<Value>| print(id1, args))?
+                    .into_lua(lua)?,
             ),
             ("_exec", (&ExecModule as &dyn LuaModule).into_lua(lua)?),
             ("_state_id", LuaValue::Integer(id)),
@@ -47,10 +59,7 @@ impl LuaModule for GlobalModule {
         Ok(items)
     }
 
-    fn create_metamethods<'lua>(
-        &self,
-        _: &'lua Lua,
-    ) -> LuaResult<HashMap<&'static str, LuaValue<'lua>>> {
+    fn create_metamethods(&self, _: &Lua) -> LuaResult<HashMap<&'static str, LuaValue>> {
         Ok(HashMap::from([("__metatable", LuaValue::Boolean(false))]))
     }
 }

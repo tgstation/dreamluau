@@ -3,18 +3,18 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-use mlua::{prelude::LuaResult, Function, Lua, OwnedFunction, Variadic};
+use mlua::{prelude::LuaResult, Function, Lua, Variadic};
 
 use crate::{traits::AsPrintedExternalResult, wrappers::wrapped_global_call};
 
 use crate::value::Value;
 
-/// Wrapper struct to differentiate cached object functions from cached global functions, as internally, both are `HashMap<String, OwnedFunction>`
+/// Wrapper struct to differentiate cached object functions from cached global functions, as internally, both are `HashMap<String, Function>`
 #[derive(Default)]
-pub struct GlobalFnMap(HashMap<String, OwnedFunction>);
+pub struct GlobalFnMap(HashMap<String, Function>);
 
 impl Deref for GlobalFnMap {
-    type Target = HashMap<String, OwnedFunction>;
+    type Target = HashMap<String, Function>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -28,7 +28,7 @@ impl DerefMut for GlobalFnMap {
 }
 
 /// Gets or creates a lua function that calls the specified global proc.
-pub fn global_proccall_function(lua: &Lua, proc: String) -> LuaResult<OwnedFunction> {
+pub fn global_proccall_function(lua: &Lua, proc: String) -> LuaResult<Function> {
     lua.app_data_mut::<GlobalFnMap>()
         .or_else(|| {
             lua.set_app_data::<GlobalFnMap>(GlobalFnMap::default());
@@ -40,9 +40,9 @@ pub fn global_proccall_function(lua: &Lua, proc: String) -> LuaResult<OwnedFunct
             } else {
                 let proc_name = proc.clone();
                 lua.create_function(move |_, args: Variadic<Value>| {
-                    wrapped_global_call(proc_name.clone(), args.to_vec()).into_printed_external()
+                    wrapped_global_call(&proc_name, args.into_iter().collect())
+                        .into_printed_external()
                 })
-                .map(Function::into_owned)
                 .inspect(|func| {
                     map.insert(proc.clone(), func.clone());
                 })

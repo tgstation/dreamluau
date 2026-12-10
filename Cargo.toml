@@ -8,10 +8,9 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-meowtonin = { version = "0.3.2", features = ["fast-typechecking"] }
-mlua = { version = "0.9.5", features = ["luau", "unstable"] }
+meowtonin = "0.5"
+mlua = { version = "0.12.3", features = ["luau", "error-send"] }
 thiserror = { version = "*" }
-constcat = { version = "*" }
 dreamluau_proc_macro = { path = "./proc_macro" }
 
 [dev-dependencies]

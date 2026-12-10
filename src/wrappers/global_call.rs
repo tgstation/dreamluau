@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use dreamluau_proc_macro::map_statics;
-use meowtonin::{byond_fn, call_global, ByondResult, ToByond};
+use meowtonin::{byond_fn, call_global, ByondResult, ByondValue, ToByond};
 
 use crate::value::Value;
 
@@ -29,14 +29,11 @@ fn get_global_call_wrapper() -> Option<String> {
     global_call_wrapper.clone()
 }
 
-pub fn wrapped_global_call<S: AsRef<str>, A: IntoIterator<Item = T> + ToByond, T: ToByond>(
-    proc: S,
-    args: A,
-) -> ByondResult<Value> {
+pub fn wrapped_global_call(proc: &str, args: Vec<Value>) -> ByondResult<Value> {
     if let Some(wrapper) = get_global_call_wrapper() {
-        args.to_byond().and_then(|args_as_value| {
-            call_global(wrapper, [proc.as_ref().to_byond().unwrap(), args_as_value])
-        })
+        let proc_value = ByondValue::new_string(proc);
+        let args_as_value = args.to_byond()?;
+        call_global(wrapper, [&proc_value, &args_as_value])
     } else {
         call_global(proc, args)
     }

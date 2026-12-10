@@ -1,24 +1,24 @@
 use std::cell::RefCell;
 use std::error::Error;
-use std::ptr;
 use std::rc::Rc;
+use std::time::Duration;
 
 use meowtonin::{byond_fn, ByondError, ByondResult, ByondValue, ToByond};
-use mlua::{Compiler, Lua, Table};
+use mlua::{chunk::Compiler, Lua};
 
 use dreamluau_proc_macro::map_statics;
 use exec_limit::limiting_interrupt;
 
 use crate::cache::global_proc::GlobalFnMap;
 use crate::cache::object_proc::ObjectFnMap;
-use crate::cache::userdata::drop_cached_userdata;
+use crate::cache::userdata::{drop_cached_userdata, UserdataCacheKey};
 use crate::value::{safe_convert_from_table, Value};
 
-use self::library::{GlobalModule, LuaModule, PackageModule};
+use self::library::{GlobalModule, LuaModule};
 use self::threads::{
     get_yielded_thread, nuke_main_chunks, remove_sleeping_thread, ThreadList, Threads,
 };
-use self::util::entrypoint::{get_entrypoint, remove_main_chunk};
+use self::util::entrypoint::remove_main_chunk;
 use self::util::prepare_registry_functions;
 pub use exec_limit::{clear_execution_limit, set_execution_limit_millis, set_execution_limit_secs};
 pub use usr::set_usr;
@@ -49,8 +49,6 @@ pub fn new_state(isolate: Option<bool>) -> ByondResult<usize> {
     lua.set_interrupt(limiting_interrupt);
     GlobalModule(new_state_index as i32)
         .populate_table(&lua.globals(), &lua)
-        .and_then(|()| lua.globals().raw_get::<_, Table>("package"))
-        .and_then(|package| PackageModule.populate_table(&package, &lua))
         .and_then(|()| prepare_registry_functions(&lua))
         .and_then(|()| lua.sandbox(true))
         .map_err(ByondError::boxed)?;
@@ -94,29 +92,29 @@ pub fn awaken(index: usize) -> ByondResult<ByondValue> {
 pub fn resume(
     state_index: usize,
     thread_index: usize,
-    args: Vec<Value>,
+    args: Option<Vec<Value>>,
 ) -> ByondResult<ByondValue> {
-    get_state(state_index).and_then(|lua| run::resume(lua.as_ref(), thread_index, args))
+    get_state(state_index)
+        .and_then(|lua| run::resume(lua.as_ref(), thread_index, args.unwrap_or_default()))
 }
 
 #[byond_fn]
-pub fn call_function(index: usize, path: Vec<Value>, args: Vec<Value>) -> ByondResult<ByondValue> {
-    get_state(index).and_then(|lua| run::call(lua.as_ref(), path, args))
+pub fn call_function(
+    index: usize,
+    path: Vec<Value>,
+    args: Option<Vec<Value>>,
+) -> ByondResult<ByondValue> {
+    get_state(index).and_then(|lua| run::call(lua.as_ref(), path, args.unwrap_or_default()))
 }
 
 #[byond_fn]
-pub fn get_globals(index: usize) -> ByondResult<Value> {
+pub fn get_globals(index: usize) -> ByondResult<ByondValue> {
     get_state(index)
         .and_then(|lua| {
             safe_convert_from_table(lua.as_ref(), lua.globals()).map_err(ByondError::boxed)
         })
         .and_then(|(values, variants)| {
-            vec![
-                ("values", values),
-                ("variants", variants.to_byond().map(Value)?),
-            ]
-            .to_byond()
-            .map(Value)
+            vec![("values", values.0), ("variants", variants.to_byond()?)].to_byond()
         })
 }
 
@@ -138,9 +136,9 @@ pub fn kill_yielded_thread(state_index: usize, thread_index: usize) -> ByondResu
     get_state(state_index).and_then(|lua| {
         get_yielded_thread(lua.as_ref(), thread_index)
             .map(|thread| {
-                remove_main_chunk(
-                    &get_entrypoint(lua.as_ref(), &thread.thread).unwrap_or(ptr::null()),
-                )
+                if let Some(ptr) = thread.main_chunk {
+                    remove_main_chunk(&ptr);
+                }
             })
             .map_err(ByondError::boxed)
     })
@@ -151,9 +149,9 @@ pub fn kill_sleeping_thread(state_index: usize, thread_index: usize) -> ByondRes
     get_state(state_index).and_then(|lua| {
         remove_sleeping_thread(lua.as_ref(), thread_index)
             .map(|thread| {
-                remove_main_chunk(
-                    &get_entrypoint(lua.as_ref(), &thread.thread).unwrap_or(ptr::null()),
-                )
+                if let Some(ptr) = thread.main_chunk {
+                    remove_main_chunk(&ptr);
+                }
             })
             .map_err(ByondError::boxed)
     })
@@ -195,14 +193,14 @@ pub fn kill_state(index: usize) -> ByondResult<()> {
 }
 
 #[map_statics(STATES)]
-#[byond_fn(variadic)]
-pub fn clear_ref_userdata(args: Vec<ByondValue>) -> ByondResult<()> {
+#[byond_fn]
+pub fn clear_ref_userdata(refs: Vec<UserdataCacheKey>) -> ByondResult<()> {
     states
         .iter()
         .filter_map(|opt| opt.as_deref())
         .try_for_each(|lua| {
-            args.iter()
-                .try_for_each(|value| drop_cached_userdata(&Value(value.clone()), lua))
+            refs.iter()
+                .try_for_each(|&key| drop_cached_userdata(key, lua))
         })
         .map_err(ByondError::boxed)
 }
@@ -211,13 +209,14 @@ pub fn clear_ref_userdata(args: Vec<ByondValue>) -> ByondResult<()> {
 pub fn set_state_execution_limit_millis(index: usize, new_limit: u32) -> ByondResult<()> {
     get_state(index).and_then(|state| {
         state
-            .set_named_registry_value("exec_limit", new_limit as f32 * 1000.0)
+            .set_named_registry_value("exec_limit", new_limit as f32 / 1000.0)
             .map_err(ByondError::boxed)
     })
 }
 
 #[byond_fn]
 pub fn set_state_execution_limit_secs(index: usize, new_limit: f32) -> ByondResult<()> {
+    Duration::try_from_secs_f32(new_limit).map_err(ByondError::boxed)?;
     get_state(index).and_then(|state| {
         state
             .set_named_registry_value("exec_limit", new_limit)
