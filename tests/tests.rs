@@ -8,7 +8,7 @@ use std::{
     ffi::CStr,
     fmt::Display,
     fs,
-    io::{Error, ErrorKind, Read, Result as IoResult, Write},
+    io::{Error, Read, Result as IoResult, Write},
     net::{Ipv4Addr, TcpStream},
     ops::DerefMut,
     path::{PathBuf, MAIN_SEPARATOR_STR},
@@ -91,7 +91,7 @@ fn send_topic<S: DerefMut<Target = TcpStream>>(
 ) -> IoResult<TopicResponse> {
     let len = topic.len() + 6;
     if len > u16::MAX as usize {
-        return Err(Error::new(ErrorKind::Other, "payload size too large"));
+        return Err(Error::other("payload size too large"));
     }
     stream.write_all(
         [0x00, 0x83]
@@ -134,7 +134,7 @@ fn send_topic<S: DerefMut<Target = TcpStream>>(
                     .map(TopicResponse::String)
             }
         }
-        n => Err(Error::other(format! {"unexpected response type {n}"})),
+        n => Err(Error::other(format!("unexpected response type {n}"))),
     }
 }
 
@@ -150,10 +150,8 @@ fn dreamdaemon() -> RwLockWriteGuard<'static, Child> {
                 dreamdaemon.kill();
             }
             #[cfg(debug_assertions)]
-            for logfile in glob("tests/dm/meowtonin*.log").unwrap() {
-                if let Ok(file) = logfile {
-                    fs::remove_file(file);
-                }
+            for file in glob("tests/dm/meowtonin*.log").unwrap().flatten() {
+                fs::remove_file(file);
             }
             fs::remove_file("tests/dm/tests.dmb");
             fs::remove_file("tests/dm/tests.int");
