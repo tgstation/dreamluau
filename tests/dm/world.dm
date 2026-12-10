@@ -40,7 +40,7 @@ TEST(hello_world,
 
 TEST(usr_pushing,
 	var/mob/M = new();\
-	DREAMLUAU_CALL(set_usr)(M);\
+	DREAMLUAU_SET_USR_TO(M);\
 	var/result_1 = DREAMLUAU_LOAD(state, "return dm.usr");\
 	assert_result(result_1, "finished", list(M));\
 	var/result_2 = DREAMLUAU_LOAD(state, "return dm.usr");\
@@ -209,3 +209,299 @@ TEST(require_module,
 	fdel("test_req_mod.luau");\
 	fdel("test_req_dir/sub_mod.luau");\
 	fdel("test_req_dir/");)
+
+TEST(empty_call_path,
+	var/caught = "";\
+	try\
+		DREAMLUAU_CALL_FUNCTION(state, list(), list());\
+	catch(var/exception/err)\
+		caught = err.name;\
+	ASSERT_FINDTEXT(caught, "function path cannot be empty", "expected empty path error, got: [caught]"))
+
+TEST(double_kill_state,
+	var/extra = DREAMLUAU_NEW_STATE();\
+	DREAMLUAU_KILL_STATE(extra);\
+	var/caught = "";\
+	try\
+		DREAMLUAU_KILL_STATE(extra);\
+	catch(var/exception/err)\
+		caught = err.name;\
+	ASSERT_FINDTEXT(caught, "No state at index", "expected missing state error, got: [caught]"))
+
+TEST(table_conversion_edge_cases,
+	var/result_1 = DREAMLUAU_LOAD(state, "return { \[0\] = function() end }");\
+	assert_result(result_1, "finished", 1);\
+	var/result_2 = DREAMLUAU_LOAD(state, "return { \[1e12\] = 'big', 'first' }");\
+	assert_result(result_2, "finished", list(list("first"))))
+
+TEST(invalid_datum_indexing,
+	var/obj/O = new();\
+	var/result_1 = DREAMLUAU_LOAD(state, "function bad_utf8(o) return o\['\\255'\] end; function bad_key(o) return o\[{}\] end");\
+	assert_result(result_1, "finished", 0);\
+	var/result_2 = DREAMLUAU_CALL_FUNCTION(state, list("bad_utf8"), list(O));\
+	assert_result(result_2, "error", errmsg = "Invalid UTF-8");\
+	var/result_3 = DREAMLUAU_CALL_FUNCTION(state, list("bad_key"), list(O));\
+	assert_result(result_3, "error", errmsg = "can only be indexed by string,"))
+
+TEST(mutable_exec_globals,
+	var/result_1 = DREAMLUAU_LOAD(state, "function get_limit() return _exec.limit end; function get_next_yield() return _exec.next_yield_index end");\
+	assert_result(result_1, "finished", 0);\
+	var/result_2 = DREAMLUAU_CALL_FUNCTION(state, list("get_limit"), list());\
+	assert_result(result_2, "finished", list(100));\
+	DREAMLUAU_SET_STATE_EXECUTION_LIMIT_MILLIS(state, 42);\
+	var/result_3 = DREAMLUAU_CALL_FUNCTION(state, list("get_limit"), list());\
+	assert_result(result_3, "finished", list(42));\
+	var/result_4 = DREAMLUAU_CALL_FUNCTION(state, list("get_next_yield"), list());\
+	assert_result(result_4, "finished", list(0));\
+	var/result_5 = DREAMLUAU_LOAD(state, "return coroutine.yield()");\
+	assert_result(result_5, "yield", 0);\
+	var/result_6 = DREAMLUAU_CALL_FUNCTION(state, list("get_next_yield"), list());\
+	assert_result(result_6, "finished", list(1)))
+
+TEST(isolated_hardening,
+	DREAMLUAU_KILL_STATE(state);\
+	state = DREAMLUAU_NEW_STATE(TRUE);\
+	ASSERT_EQ(DREAMLUAU_IS_ISOLATED(state), 1);\
+	var/result_1 = DREAMLUAU_LOAD(state, "return dm == nil, list == nil, pointer == nil, package == nil, require == nil");\
+	assert_result(result_1, "finished", list(1, 1, 1, 1, 1));\
+	var/globals = DREAMLUAU_GET_GLOBALS(state);\
+	ASSERT(islist(globals));\
+	var/caught = "";\
+	try\
+		DREAMLUAU_LOAD(state, ascii2text(5) + "not_text_bytecode");\
+	catch(var/exception/err)\
+		caught = err.name;\
+	ASSERT_FINDTEXT(caught, "syntax error", "expected text-mode syntax error, got: [caught]"))
+
+TEST(memory_limits,
+	DREAMLUAU_KILL_STATE(state);\
+	state = DREAMLUAU_NEW_STATE(TRUE);\
+	var/usage = DREAMLUAU_GET_STATE_MEMORY_USAGE(state);\
+	ASSERT(usage > 0);\
+	ASSERT(usage < 4194304);\
+	DREAMLUAU_SET_STATE_MEMORY_LIMIT(state, usage + 65536);\
+	var/result_oom = DREAMLUAU_LOAD(state, "local s = 'a'; while true do s ..= s end");\
+	assert_result(result_oom, "error", errmsg = "not enough memory");\
+	DREAMLUAU_COLLECT_GARBAGE(state);\
+	DREAMLUAU_CLEAR_STATE_MEMORY_LIMIT(state);\
+	var/result_ok = DREAMLUAU_LOAD(state, "return 1 + 1");\
+	assert_result(result_ok, "finished", list(2)))
+
+TEST(isolated_conversion_caps,
+	DREAMLUAU_KILL_STATE(state);\
+	state = DREAMLUAU_NEW_STATE(TRUE);\
+	DREAMLUAU_SET_PRINT_WRAPPER("/proc/print");\
+	var/result_sparse = DREAMLUAU_LOAD(state, "return { \[10000000\] = 1 }");\
+	assert_result(result_sparse, "finished", variants = list("error"));\
+	ASSERT_FINDTEXT(result_sparse["return_values"][1], "conversion entry limit", "unexpected sparse error: [result_sparse["return_values"][1]]");\
+	var/result_wide = DREAMLUAU_LOAD(state, "local t = {}; for i = 1, 5000 do t\[i\] = i end; return t");\
+	assert_result(result_wide, "finished", variants = list("error"));\
+	ASSERT_FINDTEXT(result_wide["return_values"][1], "conversion entry limit", "unexpected wide error: [result_wide["return_values"][1]]");\
+	var/result_deep = DREAMLUAU_LOAD(state, "local t = {}; for i = 1, 50 do t = { t } end; print(t)");\
+	assert_result(result_deep, "error", errmsg = "nesting depth exceeds limit"),
+	DREAMLUAU_SET_PRINT_WRAPPER(null);)
+
+/proc/api_echo(state_id, list/arguments)
+	return list("state" = state_id, "first" = arguments[1], "count" = length(arguments))
+
+/proc/api_add(state_id, list/arguments)
+	return arguments[1] + arguments[2]
+
+/obj/test_door
+	name = "Bridge Door"
+	var/locked = TRUE
+	var/secret = "hunter2"
+
+/proc/lua_door_open(state_id, obj/test_door/target, list/arguments)
+	if(arguments[1] == "override")
+		target.locked = FALSE
+	return list("opened" = !target.locked, "state" = state_id)
+
+/proc/lua_obj_ping(state_id, obj/target, list/arguments)
+	return "ping:[target.name]"
+
+/proc/api_unwrap_door(state_id, list/arguments)
+	var/obj/test_door/D = arguments[1]
+	if(!istype(D))
+		return "not_a_door"
+	return D.secret
+
+TEST(isolated_list_deep_copy,
+	DREAMLUAU_KILL_STATE(state);\
+	state = DREAMLUAU_NEW_STATE(TRUE);\
+	var/mob/M = new();\
+	var/list/nested = list("a" = 10, "inner" = list(1, 2, 3), "hidden" = M);\
+	var/list/cyclic = list("label" = "loop");\
+	cyclic["self"] = cyclic;\
+	var/result_1 = DREAMLUAU_LOAD(state, "function inspect(t, c) return t.a, t.inner\[2\], t.hidden == nil, c.label, c.self == c end; function wait_pkt() local p = coroutine.yield(); return p.msg, p.nums\[1\] end");\
+	assert_result(result_1, "finished", 0);\
+	var/result_2 = DREAMLUAU_CALL_FUNCTION(state, list("inspect"), list(nested, cyclic));\
+	assert_result(result_2, "finished", list(10, 2, 1, "loop", 1));\
+	var/result_3 = DREAMLUAU_CALL_FUNCTION(state, list("wait_pkt"), list());\
+	assert_result(result_3, "yield", 0);\
+	var/result_4 = DREAMLUAU_RESUME(state, result_3["index"], list(list("msg" = "ok", "nums" = list(99))));\
+	assert_result(result_4, "finished", list("ok", 99)))
+
+TEST(isolated_apis,
+	DREAMLUAU_KILL_STATE(state);\
+	state = DREAMLUAU_NEW_STATE(TRUE);\
+	DREAMLUAU_DEFINE_API("test_kit", list(\
+		"echo" = /proc/api_echo,\
+		"math_ext" = list("add" = /proc/api_add),\
+	));\
+	DREAMLUAU_LOAD_API(state, "test_kit");\
+	DREAMLUAU_SET_GLOBAL(state, "CONFIG", list("tag" = "unit-7"));\
+	var/result_1 = DREAMLUAU_LOAD(state, "local r = echo(CONFIG.tag, 42); return r.state == _state_id, r.first, r.count, math_ext.add(3, 4)");\
+	assert_result(result_1, "finished", list(1, "unit-7", 2, 7));\
+	var/result_ro = DREAMLUAU_LOAD(state, "math_ext.add = nil");\
+	assert_result(result_ro, "error", errmsg = "readonly");\
+	var/result_cap = DREAMLUAU_LOAD(state, "echo({ \[10000000\] = 1 })");\
+	assert_result(result_cap, "error", errmsg = "conversion entry limit"),
+	DREAMLUAU_DEFINE_API("test_kit", null);)
+
+TEST(limited_objects,
+	DREAMLUAU_KILL_STATE(state);\
+	state = DREAMLUAU_NEW_STATE(TRUE);\
+	DREAMLUAU_DEFINE_API("door_helpers", list("unwrap_door" = /proc/api_unwrap_door));\
+	DREAMLUAU_DEFINE_OBJECT_API("generic_obj", /obj, list(\
+		"read_vars" = list("name"),\
+		"methods" = list("ping" = /proc/lua_obj_ping),\
+	));\
+	DREAMLUAU_DEFINE_OBJECT_API("door_control", /obj/test_door, list(\
+		"read_vars" = list("name", "locked"),\
+		"methods" = list("open" = /proc/lua_door_open),\
+	));\
+	DREAMLUAU_LOAD_API(state, "door_helpers");\
+	DREAMLUAU_LOAD_OBJECT_API(state, "generic_obj");\
+	DREAMLUAU_LOAD_OBJECT_API(state, "door_control");\
+	var/obj/test_door/D = new();\
+	var/obj/O = new();\
+	O.name = "crate";\
+	var/mob/M = new();\
+	var/base_d = refcount(D);\
+	var/result_1 = DREAMLUAU_LOAD(state, "function test_all(doors, o, m) local d = doors\[1\]; local before = d.locked; local res = d:open('override'); return d.name, before, d.locked, res.opened, o:ping(), m == nil, unwrap_door(d), d end; function bad_var(d) return d.secret end; function bad_write(d) d.name = 'x' end; function bad_self(d, o) return d.open(o) end; function hold(d) held_door = d end; function use_held() return held_door.name end");\
+	assert_result(result_1, "finished", 0);\
+	var/result_2 = DREAMLUAU_CALL_FUNCTION(state, list("test_all"), list(list(D), O, M));\
+	assert_result(result_2, "finished", list("Bridge Door", 1, 0, 1, "ping:crate", 1, "hunter2", D));\
+	result_2 = null;\
+	var/result_3 = DREAMLUAU_CALL_FUNCTION(state, list("bad_var"), list(D));\
+	assert_result(result_3, "error", errmsg = "not accessible");\
+	var/result_4 = DREAMLUAU_CALL_FUNCTION(state, list("bad_write"), list(D));\
+	assert_result(result_4, "error", errmsg = "cannot modify fields");\
+	var/result_5 = DREAMLUAU_CALL_FUNCTION(state, list("bad_self"), list(D, O));\
+	assert_result(result_5, "error", errmsg = "expected limited object");\
+	var/result_6 = DREAMLUAU_CALL_FUNCTION(state, list("hold"), list(D));\
+	assert_result(result_6, "finished", 0);\
+	ASSERT_EQ(refcount(D), base_d + 1);\
+	DREAMLUAU_CLEAR_REF_USERDATA(list(D));\
+	ASSERT_EQ(refcount(D), base_d);\
+	var/result_7 = DREAMLUAU_CALL_FUNCTION(state, list("use_held"), list());\
+	assert_result(result_7, "error", errmsg = "destructed"),
+	DREAMLUAU_DEFINE_API("door_helpers", null);\
+	DREAMLUAU_DEFINE_OBJECT_API("generic_obj", null, null);\
+	DREAMLUAU_DEFINE_OBJECT_API("door_control", null, null);)
+
+TEST(dm_truthiness,
+	var/obj/O = new();\
+	var/list/L = list();\
+	var/result_1 = DREAMLUAU_LOAD(state, "function check(o, l) return is_true(nil), is_true(false), is_true(true), is_true(0), is_true(1), is_true(''), is_true('0'), is_true({}), is_true(o), is_true(l) end");\
+	assert_result(result_1, "finished", 0);\
+	var/result_2 = DREAMLUAU_CALL_FUNCTION(state, list("check"), list(O, L));\
+	assert_result(result_2, "finished", list(0, 0, 1, 0, 1, 0, 1, 1, 1, 1));\
+	var/iso = DREAMLUAU_NEW_STATE(TRUE);\
+	DREAMLUAU_DEFINE_OBJECT_API("truth_obj", /obj, list("read_vars" = list("name")));\
+	DREAMLUAU_LOAD_OBJECT_API(iso, "truth_obj");\
+	var/result_3 = DREAMLUAU_LOAD(iso, "function check_iso(o) held = o; return is_true(0), is_true(''), is_true('0'), is_true(o) end; function check_held() return is_true(held) end");\
+	assert_result(result_3, "finished", 0);\
+	var/result_4 = DREAMLUAU_CALL_FUNCTION(iso, list("check_iso"), list(O));\
+	assert_result(result_4, "finished", list(0, 0, 1, 1));\
+	DREAMLUAU_CLEAR_REF_USERDATA(list(O));\
+	var/result_5 = DREAMLUAU_CALL_FUNCTION(iso, list("check_held"), list());\
+	assert_result(result_5, "finished", list(0));\
+	DREAMLUAU_KILL_STATE(iso),\
+	DREAMLUAU_DEFINE_OBJECT_API("truth_obj", null, null);)
+
+/proc/awaken_until_done(state, result)
+	var/sleeps = 0
+	while(result["status"] == "sleep" && sleeps < 200)
+		sleeps++
+		result = DREAMLUAU_AWAKEN(state)
+	return list("sleeps" = sleeps, "result" = result)
+
+TEST(preemptive_yielding,
+	DREAMLUAU_KILL_STATE(state);\
+	state = DREAMLUAU_NEW_STATE(TRUE);\
+	DREAMLUAU_SET_STATE_EXECUTION_LIMIT_MILLIS(state, 5);\
+	DREAMLUAU_SET_STATE_PREEMPTIVE(state, TRUE);\
+	var/result = DREAMLUAU_LOAD(state, "local sum = 0; for i = 1, 2000000 do sum += 1 end; return sum");\
+	var/list/done = awaken_until_done(state, result);\
+	ASSERT(done["sleeps"] > 0);\
+	assert_result(done["result"], "finished", list(2000000));\
+	var/result_unyieldable = DREAMLUAU_LOAD(state, "table.sort({1, 2}, function() while true do end end)");\
+	assert_result(result_unyieldable, "error", errmsg = "cannot yield");\
+	DREAMLUAU_SET_STATE_PREEMPTIVE(state, FALSE);\
+	var/result_err = DREAMLUAU_LOAD(state, "while true do end");\
+	assert_result(result_err, "error", errmsg = "execution limit reached"))
+
+TEST(library_constants,
+	DREAMLUAU_KILL_STATE(state);\
+	state = DREAMLUAU_NEW_STATE(TRUE);\
+	DREAMLUAU_DEFINE_CONSTANTS("dir", list("NORTH" = 1, "SOUTH" = 2, "LABEL" = "compass"));\
+	DREAMLUAU_LOAD_CONSTANTS(state, "dir");\
+	var/result_1 = DREAMLUAU_LOAD(state, "function static_read() return dir.NORTH, dir.LABEL end; function dynamic_read(k) return dir\[k\] end");\
+	assert_result(result_1, "finished", 0);\
+	var/result_2 = DREAMLUAU_CALL_FUNCTION(state, list("static_read"), list());\
+	assert_result(result_2, "finished", list(1, "compass"));\
+	var/result_3 = DREAMLUAU_CALL_FUNCTION(state, list("dynamic_read"), list("SOUTH"));\
+	assert_result(result_3, "finished", list(2));\
+	var/result_ro = DREAMLUAU_LOAD(state, "dir.NORTH = 99");\
+	assert_result(result_ro, "error", errmsg = "readonly");\
+	var/result_shadow = DREAMLUAU_LOAD(state, "dir = { NORTH = 999, LABEL = 'mutated' }; return static_read()");\
+	assert_result(result_shadow, "finished", list(1, "compass")),
+	DREAMLUAU_DEFINE_CONSTANTS("dir", null);)
+
+/proc/step_gc_until_cycles(state, target_cycles)
+	var/steps = 0
+	var/cycles = 0
+	while(cycles < target_cycles && steps < 10000)
+		steps++
+		if(DREAMLUAU_STEP_GARBAGE(state))
+			cycles++
+	return list("steps" = steps, "cycles" = cycles)
+
+TEST(incremental_gc_step,
+	var/obj/O = new();\
+	var/base_o = refcount(O);\
+	var/result_1 = DREAMLUAU_LOAD(state, "function hold(x) held = x end; function drop() held = nil end");\
+	assert_result(result_1, "finished", 0);\
+	var/result_2 = DREAMLUAU_CALL_FUNCTION(state, list("hold"), list(O));\
+	assert_result(result_2, "finished", 0);\
+	ASSERT_EQ(refcount(O), base_o + 1);\
+	var/result_3 = DREAMLUAU_CALL_FUNCTION(state, list("drop"), list());\
+	assert_result(result_3, "finished", 0);\
+	var/list/run = step_gc_until_cycles(state, 2);\
+	ASSERT_EQ(run["cycles"], 2);\
+	ASSERT(run["steps"] >= 2);\
+	ASSERT_EQ(refcount(O), base_o))
+
+var/global/last_warn_state = null
+var/global/list/last_warn_args = null
+
+/proc/test_warn(state_id, list/arguments)
+	last_warn_state = state_id
+	last_warn_args = arguments
+
+TEST(warn_wrapper,
+	last_warn_state = null;\
+	last_warn_args = null;\
+	var/result_unset = DREAMLUAU_LOAD(state, "warn('oops')");\
+	assert_result(result_unset, "error", errmsg = "warn wrapper is not set");\
+	DREAMLUAU_SET_WARN_WRAPPER("/proc/test_warn");\
+	var/result_ok = DREAMLUAU_LOAD(state, "warn('heads up', 42)");\
+	assert_result(result_ok, "finished", 0);\
+	ASSERT_EQ(last_warn_state, state);\
+	ASSERT(deep_compare_list(last_warn_args, list("heads up", 42), "warn args"));\
+	DREAMLUAU_SET_WARN_WRAPPER(null);\
+	var/result_cleared = DREAMLUAU_LOAD(state, "warn('after clear')");\
+	assert_result(result_cleared, "error", errmsg = "warn wrapper is not set"),
+	DREAMLUAU_SET_WARN_WRAPPER(null);)

@@ -1,92 +1,136 @@
-use std::{
-    cell::RefCell,
-    time::{Duration, Instant, TryFromFloatSecsError},
-};
-
-use dreamluau_proc_macro::map_statics;
+use super::sleep::set_sleep_flag;
+use crate::MainThread;
 use meowtonin::byond_fn;
 use mlua::{
+    ffi,
     prelude::{LuaError, LuaResult},
     Lua, VmState,
 };
+use std::{
+    cell::Cell,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::{Duration, Instant, TryFromFloatSecsError},
+};
 
-thread_local! {
-    static EXECUTION_LIMIT: RefCell<Option<Duration>> = const { RefCell::new(Some(Duration::from_millis(100))) };
-    static EXECUTION_START: RefCell<Option<Instant>> = const { RefCell::new(None) };
-    pub static CALL_DEPTH: RefCell<usize> = const { RefCell::new(0) };
-    static PRIVILEGED_EXECUTION: RefCell<bool> = const { RefCell::new(false) };
+#[derive(Default)]
+pub struct StateExecLimit {
+    pub limit: Option<Duration>,
+    pub preemptive: bool,
 }
 
-/// Sets the execution limit in milliseconds
-#[map_statics(mut EXECUTION_LIMIT)]
-#[byond_fn]
-pub fn set_execution_limit_millis(new_limit: u32) {
-    execution_limit.replace(Duration::from_millis(new_limit as u64));
+static EXECUTION_LIMIT: MainThread<Cell<Option<Duration>>> =
+    MainThread::new(Cell::new(Some(Duration::from_millis(100))));
+static EXECUTION_START: MainThread<Cell<Option<Instant>>> = MainThread::new(Cell::new(None));
+static CALL_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static PRIVILEGED_EXECUTION: AtomicBool = AtomicBool::new(false);
+
+/// Set the global execution limit, in milliseconds.
+#[byond_fn(name = "DREAMLUAU_SET_EXECUTION_LIMIT_MILLIS")]
+pub fn set_execution_limit_millis(
+    /// execution limit in milliseconds
+    limit: u32,
+) {
+    EXECUTION_LIMIT.set(Some(Duration::from_millis(limit as u64)));
 }
 
-/// Sets the execution limit in seconds
-#[map_statics(mut EXECUTION_LIMIT)]
-#[byond_fn]
-pub fn set_execution_limit_secs(new_limit: f32) -> Result<(), TryFromFloatSecsError> {
-    Duration::try_from_secs_f32(new_limit).map(|d| {
-        execution_limit.replace(d);
-    })
+/// Set the global execution limit, in seconds.
+#[byond_fn(name = "DREAMLUAU_SET_EXECUTION_LIMIT_SECS")]
+pub fn set_execution_limit_secs(
+    /// execution limit in seconds
+    limit: f32,
+) -> Result<(), TryFromFloatSecsError> {
+    let duration = Duration::try_from_secs_f32(limit)?;
+    EXECUTION_LIMIT.set(Some(duration));
+    Ok(())
 }
 
-#[map_statics(mut EXECUTION_LIMIT)]
-#[byond_fn]
+/// Clear the global execution limit, allowing scripts to run arbitrarily long.
+///
+/// WARNING: infinite loops will block Dream Daemon indefinitely when no limit is set.
+#[byond_fn(name = "DREAMLUAU_CLEAR_EXECUTION_LIMIT")]
 pub fn clear_execution_limit() {
-    execution_limit.take();
+    EXECUTION_LIMIT.set(None);
 }
 
-#[map_statics(EXECUTION_LIMIT)]
 pub fn get_execution_limit() -> Option<Duration> {
-    *execution_limit
+    EXECUTION_LIMIT.get()
 }
 
-#[map_statics(mut EXECUTION_START, mut CALL_DEPTH)]
+pub fn get_state_execution_limit(lua: &Lua) -> Option<Duration> {
+    lua.app_data_ref::<StateExecLimit>()
+        .and_then(|state| state.limit)
+}
+
+pub fn set_state_execution_limit(lua: &Lua, limit: Option<Duration>) {
+    lua.app_data_mut::<StateExecLimit>().unwrap().limit = limit;
+}
+
+pub fn set_state_preemptive_yielding(lua: &Lua, enabled: bool) {
+    lua.app_data_mut::<StateExecLimit>().unwrap().preemptive = enabled;
+}
+
 pub fn increment_call_depth() {
-    if *call_depth == 0 {
-        execution_start.replace(Instant::now());
+    let depth = CALL_DEPTH.load(Ordering::Relaxed);
+    if depth == 0 {
+        EXECUTION_START.set(Some(Instant::now()));
     }
-    *call_depth += 1
+    CALL_DEPTH.store(depth + 1, Ordering::Relaxed);
 }
 
-#[map_statics(mut EXECUTION_START, mut CALL_DEPTH)]
 pub fn decrement_call_depth() {
-    *call_depth -= 1;
-    if *call_depth == 0 {
-        execution_start.take();
+    let depth = CALL_DEPTH.load(Ordering::Relaxed) - 1;
+    CALL_DEPTH.store(depth, Ordering::Relaxed);
+    if depth == 0 {
+        EXECUTION_START.set(None);
     }
 }
 
-#[map_statics(EXECUTION_START)]
 pub fn get_execution_time() -> Option<u128> {
-    execution_start.map(|start| start.elapsed().as_millis())
+    EXECUTION_START
+        .get()
+        .map(|start| start.elapsed().as_millis())
 }
 
-#[map_statics(mut PRIVILEGED_EXECUTION)]
-pub fn set_privileged_execution(privileged: bool) {
-    *privileged_execution = privileged;
+pub fn replace_privileged_execution(privileged: bool) -> bool {
+    PRIVILEGED_EXECUTION.swap(privileged, Ordering::Relaxed)
 }
 
-#[map_statics(EXECUTION_START, EXECUTION_LIMIT, PRIVILEGED_EXECUTION)]
 pub fn limiting_interrupt(lua: &Lua) -> LuaResult<VmState> {
-    match (
-        lua.named_registry_value::<Option<f32>>("exec_limit")?
-            .map(Duration::from_secs_f32)
-            .or(*execution_limit),
-        execution_start,
-        privileged_execution,
-    ) {
-        (_, _, true) => Ok(VmState::Continue),
-        (Some(limit), Some(start), _) => (start.elapsed() <= limit)
-            .then_some(VmState::Continue)
-            .ok_or_else(|| {
-                LuaError::external(
-                    "execution limit reached - call sleep or coroutine.yield before this point",
-                )
-            }),
-        (_, _, _) => Ok(VmState::Continue),
+    if PRIVILEGED_EXECUTION.load(Ordering::Relaxed) {
+        return Ok(VmState::Continue);
     }
+    let Some(start) = EXECUTION_START.get() else {
+        return Ok(VmState::Continue);
+    };
+    let (state_limit, preemptive) = lua
+        .app_data_ref::<StateExecLimit>()
+        .map(|state| (state.limit, state.preemptive))
+        .unwrap_or((None, false));
+    let Some(limit) = state_limit.or_else(get_execution_limit) else {
+        return Ok(VmState::Continue);
+    };
+    let elapsed = start.elapsed();
+    if elapsed <= limit {
+        return Ok(VmState::Continue);
+    }
+    if preemptive {
+        if unsafe { ffi::lua_isyieldable(lua.state()) != 0 } {
+            set_sleep_flag();
+            return Ok(VmState::Yield);
+        }
+        // Give non-yieldable C/metamethod frames a brief window to return to a
+        // yieldable point before aborting so infinite loops inside them cannot hang DD.
+        let hard_limit = limit
+            .saturating_mul(2)
+            .max(limit + Duration::from_millis(10));
+        if elapsed <= hard_limit {
+            return Ok(VmState::Continue);
+        }
+        return Err(LuaError::external(
+            "execution limit reached - cannot yield across C-call or metamethod boundary",
+        ));
+    }
+    Err(LuaError::external(
+        "execution limit reached - call sleep or coroutine.yield before this point",
+    ))
 }

@@ -165,22 +165,12 @@ dependencies = [
 name = "dreamluau"
 version = "0.2.2"
 dependencies = [
- "dreamluau_proc_macro",
  "glob",
  "meowtonin",
  "mlua",
  "portpicker",
  "test-cdylib",
  "thiserror",
-]
-
-[[package]]
-name = "dreamluau_proc_macro"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn",
 ]
 
 [[package]]

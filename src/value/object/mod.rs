@@ -1,23 +1,22 @@
-use self::indexing::validate_index;
-
+use self::indexing::{validate_index, ValidatedIndex};
 use super::{with_value, Value};
-
-use meowtonin::{call_global, ByondError, ByondValue, ByondValueType};
-
 use crate::{
-    cache::object_proc::object_proccall_function,
-    traits::{AsPrintedExternal, AsPrintedExternalResult},
+    cache::procs::object_proccall_function,
+    types::is_valid_proc_index_for_value,
     wrappers::{
         wrapped_read_list_index, wrapped_read_var, wrapped_write_list_index, wrapped_write_var,
     },
 };
-
+pub use limited::LimitedObject;
+use meowtonin::{call_global, ByondError, ByondValue};
 use mlua::{
-    prelude::LuaValue, AnyUserData, IntoLua, IntoLuaMulti, MetaMethod, MultiValue, UserData,
-    UserDataMethods,
+    prelude::{LuaResult, LuaValue},
+    AnyUserData, ExternalError, ExternalResult, Function, IntoLua, IntoLuaMulti, Lua, MetaMethod,
+    MultiValue, UserData, UserDataMethods,
 };
 
 mod indexing;
+mod limited;
 
 #[derive(Clone)]
 pub struct ByondObject(pub(crate) ByondValue);
@@ -30,6 +29,19 @@ impl ByondObject {
     }
 }
 
+pub fn create_list_iter_fn(lua: &Lua) -> LuaResult<Function> {
+    lua.create_function(|lua, (this, last_index): (AnyUserData, usize)| {
+        let obj = this.borrow::<ByondObject>()?;
+        let index = last_index + 1;
+        if index > obj.0.length().into_lua_err()? {
+            return Ok(MultiValue::new());
+        }
+        let item = obj.0.read_list_index::<Value>(&index).into_lua_err()?;
+        drop(obj);
+        (index, item).into_lua_multi(lua)
+    })
+}
+
 impl UserData for ByondObject {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(MetaMethod::Eq, |lua, this, other: LuaValue| {
@@ -37,72 +49,48 @@ impl UserData for ByondObject {
         });
         methods.add_meta_method(MetaMethod::Len, |_, this, ()| {
             if this.0.is_list() {
-                this.0.length().into_printed_external()
+                this.0.length().into_lua_err()
             } else {
-                Err(ByondError::NotAList.into_printed_external())
+                Err(ByondError::NotAList.into_lua_err())
             }
         });
         methods.add_meta_function(MetaMethod::Iter, |lua, ud: AnyUserData| {
             if ud.borrow::<ByondObject>()?.0.is_list() {
-                Ok((
-                    lua.create_function(|lua, (this, last_index): (AnyUserData, usize)| {
-                        let obj = this.borrow::<ByondObject>()?;
-                        let index = last_index + 1;
-                        if index > obj.0.length().into_printed_external()? {
-                            return Ok(MultiValue::new());
-                        }
-                        let item = obj
-                            .0
-                            .read_list_index::<Value>(&index)
-                            .into_printed_external()?;
-                        drop(obj);
-                        (index, item).into_lua_multi(lua)
-                    })?,
-                    ud,
-                    0,
-                ))
+                let iter: Function = lua.named_registry_value("list_iter")?;
+                Ok((iter, ud, 0))
             } else {
-                Err(ByondError::NotAList.into_printed_external())
+                Err(ByondError::NotAList.into_lua_err())
             }
         });
         methods.add_meta_function(MetaMethod::ToString, |lua, Value(this)| {
-            let bytes = this.get_string_bytes().into_printed_external()?;
+            let bytes = this.get_string_bytes().into_lua_err()?;
             let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
             lua.create_string(&bytes[..end])
         });
         methods.add_meta_function(
             MetaMethod::NewIndex,
-            |_, (Value(ref this), Value(ref index), Value(ref value))| {
-                validate_index(this, index).and_then(|()| {
-                    if this.is_list() {
-                        wrapped_write_list_index(this, index, value).into_printed_external()
-                    } else {
-                        wrapped_write_var(this, index.get_string().unwrap(), value)
-                            .into_printed_external()
-                    }
-                })
+            |_, (Value(ref this), Value(ref index), Value(ref value))| match validate_index(
+                this, index,
+            )? {
+                ValidatedIndex::List => wrapped_write_list_index(this, index, value).into_lua_err(),
+                ValidatedIndex::Member(key) => wrapped_write_var(this, key, value).into_lua_err(),
             },
         );
         methods.add_meta_function(
             MetaMethod::Index,
-            |lua, (Value(ref this), Value(ref index))| {
-                validate_index(this, index).and_then(|()| {
-                    if this.is_list() {
-                        wrapped_read_list_index(this, index)
-                            .into_printed_external()
-                            .and_then(|v| v.into_lua(lua))
-                    } else if (ByondValueType::PROC_DEFINABLE_TYPES.contains(&this.get_type())
-                        || this == ByondValue::world())
-                        && call_global::<bool>("_hascall", [this, index]).into_printed_external()?
+            |lua, (Value(ref this), Value(ref index))| match validate_index(this, index)? {
+                ValidatedIndex::List => wrapped_read_list_index(this, index)
+                    .into_lua_err()?
+                    .into_lua(lua),
+                ValidatedIndex::Member(key) => {
+                    if is_valid_proc_index_for_value(this)
+                        && call_global::<bool>("_hascall", [this, index]).into_lua_err()?
                     {
-                        object_proccall_function(lua, index.get_string().unwrap())
-                            .and_then(|v| v.into_lua(lua))
+                        object_proccall_function(lua, key)?.into_lua(lua)
                     } else {
-                        wrapped_read_var(this, index.get_string().unwrap())
-                            .into_printed_external()
-                            .and_then(|v| v.into_lua(lua))
+                        wrapped_read_var(this, key).into_lua_err()?.into_lua(lua)
                     }
-                })
+                }
             },
         );
     }

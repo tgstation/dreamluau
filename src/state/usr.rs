@@ -1,32 +1,35 @@
+use crate::MainThread;
+use meowtonin::{byond_fn, ByondValue};
 use std::cell::RefCell;
 
-use dreamluau_proc_macro::map_statics;
-use meowtonin::{byond_fn, ByondValue};
+static USR: MainThread<RefCell<Option<ByondValue>>> = MainThread::new(RefCell::new(None));
+static USR_STACK: MainThread<RefCell<Vec<Option<ByondValue>>>> =
+    MainThread::new(RefCell::new(Vec::new()));
 
-thread_local! {
-    static USR: RefCell<Option<ByondValue>> = const { RefCell::new(None) };
-    static USR_STACK: RefCell<Vec<Option<ByondValue>>> = const { RefCell::new(vec![]) };
+/// Pass a mob/value to be exposed as `dm.usr` on the next Luau invocation.
+///
+/// Prefer the `DREAMLUAU_SET_USR` convenience macro when passing the current `usr`.
+#[byond_fn(name = "DREAMLUAU_SET_USR_TO")]
+pub fn set_usr(
+    /// value to expose as `dm.usr`
+    new_usr: &ByondValue,
+) {
+    USR.with_borrow_mut(|usr| {
+        usr.replace(new_usr.clone());
+    });
 }
 
-/// Byondapi does not currently support natively getting `usr` from DM.
-/// As such, `usr` should be passed into this function from DM to ensure it can be read from lua.
-#[map_statics(mut USR)]
-#[byond_fn]
-pub fn set_usr(new_usr: &ByondValue) {
-    usr.replace(new_usr.clone());
-}
-
-#[map_statics(mut USR, mut USR_STACK)]
 pub fn push_usr() {
-    usr_stack.push(usr.take())
+    let next = USR.with_borrow_mut(Option::take);
+    USR_STACK.with_borrow_mut(|stack| stack.push(next));
 }
 
-#[map_statics(mut USR_STACK)]
 pub fn pop_usr() {
-    usr_stack.pop();
+    USR_STACK.with_borrow_mut(|stack| {
+        stack.pop();
+    });
 }
 
-#[map_statics(USR_STACK)]
 pub fn peek_usr() -> Option<ByondValue> {
-    usr_stack.iter().rev().find_map(|opt| opt.as_ref()).cloned()
+    USR_STACK.with_borrow(|stack| stack.iter().rev().find_map(|opt| opt.as_ref()).cloned())
 }

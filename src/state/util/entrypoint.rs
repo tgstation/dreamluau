@@ -1,23 +1,23 @@
+use crate::MainThread;
 use std::{cell::RefCell, collections::HashSet, os::raw::c_void};
 
-use dreamluau_proc_macro::map_statics;
-use mlua::Function;
+static MAIN_CHUNKS: MainThread<RefCell<Option<HashSet<*const c_void>>>> =
+    MainThread::new(RefCell::new(None));
 
-thread_local! {
-    static MAIN_CHUNKS: RefCell<HashSet<*const c_void>> = RefCell::new(HashSet::default());
+pub fn insert_main_chunk(ptr: *const c_void) {
+    MAIN_CHUNKS.with_borrow_mut(|chunks| {
+        chunks.get_or_insert_with(HashSet::new).insert(ptr);
+    });
 }
 
-#[map_statics(mut MAIN_CHUNKS)]
-pub fn insert_main_chunk(func: &Function) {
-    main_chunks.insert(func.to_pointer());
+pub fn is_main_chunk(ptr: *const c_void) -> bool {
+    MAIN_CHUNKS.with_borrow(|chunks| chunks.as_ref().is_some_and(|set| set.contains(&ptr)))
 }
 
-#[map_statics(MAIN_CHUNKS)]
-pub fn is_main_chunk(f: &*const c_void) -> bool {
-    main_chunks.contains(f)
-}
-
-#[map_statics(mut MAIN_CHUNKS)]
-pub fn remove_main_chunk(f: &*const c_void) {
-    main_chunks.remove(f);
+pub fn remove_main_chunk(ptr: *const c_void) {
+    MAIN_CHUNKS.with_borrow_mut(|chunks| {
+        if let Some(set) = chunks.as_mut() {
+            set.remove(&ptr);
+        }
+    });
 }
