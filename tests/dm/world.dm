@@ -421,22 +421,23 @@ TEST(dm_truthiness,
 	DREAMLUAU_KILL_STATE(iso),\
 	DREAMLUAU_DEFINE_OBJECT_API("truth_obj", null, null);)
 
-/proc/awaken_until_done(state, result)
-	var/sleeps = 0
-	while(result["status"] == "sleep" && sleeps < 200)
-		sleeps++
-		result = DREAMLUAU_AWAKEN(state)
-	return list("sleeps" = sleeps, "result" = result)
-
 TEST(preemptive_yielding,
 	DREAMLUAU_KILL_STATE(state);\
 	state = DREAMLUAU_NEW_STATE(TRUE);\
 	DREAMLUAU_SET_STATE_EXECUTION_LIMIT_MILLIS(state, 5);\
 	DREAMLUAU_SET_STATE_PREEMPTIVE(state, TRUE);\
-	var/result = DREAMLUAU_LOAD(state, "local sum = 0; for i = 1, 2000000 do sum += 1 end; return sum");\
-	var/list/done = awaken_until_done(state, result);\
-	ASSERT(done["sleeps"] > 0);\
-	assert_result(done["result"], "finished", list(2000000));\
+	var/result_1 = DREAMLUAU_LOAD(state, "local sum = 0; while not stop do sum += 1 end; local mid = sum; while stop < 2 do sum += 1 end; return mid, sum");\
+	assert_result(result_1, "sleep");\
+	DREAMLUAU_SET_GLOBAL(state, "stop", 1);\
+	var/result_2 = DREAMLUAU_AWAKEN(state);\
+	assert_result(result_2, "sleep");\
+	DREAMLUAU_SET_GLOBAL(state, "stop", 2);\
+	DREAMLUAU_SET_STATE_EXECUTION_LIMIT_MILLIS(state, 5000);\
+	var/result_3 = DREAMLUAU_AWAKEN(state);\
+	assert_result(result_3, "finished", 2);\
+	ASSERT(result_3["return_values"][1] > 0);\
+	ASSERT(result_3["return_values"][2] > result_3["return_values"][1]);\
+	DREAMLUAU_SET_STATE_EXECUTION_LIMIT_MILLIS(state, 5);\
 	var/result_unyieldable = DREAMLUAU_LOAD(state, "table.sort({1, 2}, function() while true do end end)");\
 	assert_result(result_unyieldable, "error", errmsg = "cannot yield");\
 	DREAMLUAU_SET_STATE_PREEMPTIVE(state, FALSE);\
@@ -506,30 +507,30 @@ TEST(warn_wrapper,
 	assert_result(result_cleared, "error", errmsg = "warn wrapper is not set"),
 	DREAMLUAU_SET_WARN_WRAPPER(null);)
 
-/proc/awaken_with_tick_budget(state, result, budget_ms)
-	var/sleeps = 0
-	while(result["status"] == "sleep" && sleeps < 200)
-		sleeps++
-		DREAMLUAU_SET_TICK_DEADLINE_MILLIS(budget_ms)
-		result = DREAMLUAU_AWAKEN(state)
-	return list("sleeps" = sleeps, "result" = result)
-
 TEST(tick_deadline,
 	var/result_unset = DREAMLUAU_LOAD(state, "return _exec.tick_remaining");\
 	assert_result(result_unset, "finished", list(null));\
 	DREAMLUAU_SET_STATE_EXECUTION_LIMIT_MILLIS(state, 5000);\
 	DREAMLUAU_SET_STATE_PREEMPTIVE(state, TRUE);\
-	DREAMLUAU_SET_TICK_DEADLINE_MILLIS(250);\
+	DREAMLUAU_SET_TICK_DEADLINE_MILLIS(1000);\
 	var/result_rem = DREAMLUAU_LOAD(state, "return _exec.tick_remaining");\
 	assert_result(result_rem, "finished", 1);\
-	ASSERT(isnum(result_rem["return_values"][1]) && result_rem["return_values"][1] > 0 && result_rem["return_values"][1] <= 250);\
+	ASSERT(isnum(result_rem["return_values"][1]) && result_rem["return_values"][1] > 0 && result_rem["return_values"][1] <= 1000);\
 	DREAMLUAU_SET_TICK_DEADLINE_MILLIS(5);\
-	var/result_loop = DREAMLUAU_LOAD(state, "local sum = 0; for i = 1, 2000000 do sum += 1 end; return sum");\
-	ASSERT(isnum(result_loop["elapsed_ms"]) && result_loop["elapsed_ms"] >= 0);\
-	var/list/done = awaken_with_tick_budget(state, result_loop, 5);\
-	ASSERT(done["sleeps"] > 0);\
-	assert_result(done["result"], "finished", list(2000000));\
-	ASSERT(isnum(done["result"]["elapsed_ms"]) && done["result"]["elapsed_ms"] >= 0);\
+	var/result_1 = DREAMLUAU_LOAD(state, "local sum = 0; while not stop do sum += 1 end; local mid = sum; while stop < 2 do sum += 1 end; return mid, sum");\
+	assert_result(result_1, "sleep");\
+	ASSERT(isnum(result_1["elapsed_ms"]) && result_1["elapsed_ms"] >= 0);\
+	DREAMLUAU_SET_GLOBAL(state, "stop", 1);\
+	DREAMLUAU_SET_TICK_DEADLINE_MILLIS(5);\
+	var/result_2 = DREAMLUAU_AWAKEN(state);\
+	assert_result(result_2, "sleep");\
+	DREAMLUAU_SET_GLOBAL(state, "stop", 2);\
+	DREAMLUAU_SET_TICK_DEADLINE_MILLIS(5000);\
+	var/result_3 = DREAMLUAU_AWAKEN(state);\
+	assert_result(result_3, "finished", 2);\
+	ASSERT(result_3["return_values"][1] > 0);\
+	ASSERT(result_3["return_values"][2] > result_3["return_values"][1]);\
+	ASSERT(isnum(result_3["elapsed_ms"]) && result_3["elapsed_ms"] >= 0);\
 	DREAMLUAU_SET_STATE_PREEMPTIVE(state, FALSE);\
 	DREAMLUAU_SET_TICK_DEADLINE_MILLIS(0);\
 	var/result_err = DREAMLUAU_LOAD(state, "local sum = 0; for i = 1, 10000 do sum += 1 end; return sum");\
