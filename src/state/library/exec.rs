@@ -1,6 +1,9 @@
 use super::finalize_readonly;
 use crate::state::{
-    exec_limit::{get_execution_limit, get_execution_time, get_state_execution_limit},
+    exec_limit::{
+        get_execution_limit, get_execution_time, get_state_execution_limit,
+        get_tick_remaining_millis,
+    },
     threads::next_yield_index,
 };
 use mlua::{
@@ -24,6 +27,14 @@ fn exec_time(lua: &Lua) -> LuaResult<LuaValue> {
     millis.into_lua(lua)
 }
 
+fn exec_tick_remaining(lua: &Lua) -> LuaResult<LuaValue> {
+    let Some(remaining) = get_tick_remaining_millis() else {
+        return Ok(LuaValue::Nil);
+    };
+    let millis = i32::try_from(remaining).map_err(LuaError::external)?;
+    millis.into_lua(lua)
+}
+
 /// Volatile fields related to script execution.
 ///
 /// Exposed under `_exec` because Luau's `mutableGlobals` compiler option only
@@ -38,6 +49,7 @@ pub fn register(lua: &Lua) -> LuaResult<Table> {
             b"next_yield_index" => next_yield_index(lua),
             b"limit" => exec_limit(lua),
             b"time" => exec_time(lua),
+            b"tick_remaining" => exec_tick_remaining(lua),
             _ => Ok(LuaValue::Nil),
         }
     })?;

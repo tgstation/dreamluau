@@ -505,3 +505,108 @@ TEST(warn_wrapper,
 	var/result_cleared = DREAMLUAU_LOAD(state, "warn('after clear')");\
 	assert_result(result_cleared, "error", errmsg = "warn wrapper is not set"),
 	DREAMLUAU_SET_WARN_WRAPPER(null);)
+
+/proc/awaken_with_tick_budget(state, result, budget_ms)
+	var/sleeps = 0
+	while(result["status"] == "sleep" && sleeps < 200)
+		sleeps++
+		DREAMLUAU_SET_TICK_DEADLINE_MILLIS(budget_ms)
+		result = DREAMLUAU_AWAKEN(state)
+	return list("sleeps" = sleeps, "result" = result)
+
+TEST(tick_deadline,
+	var/result_unset = DREAMLUAU_LOAD(state, "return _exec.tick_remaining");\
+	assert_result(result_unset, "finished", list(null));\
+	DREAMLUAU_SET_STATE_EXECUTION_LIMIT_MILLIS(state, 5000);\
+	DREAMLUAU_SET_STATE_PREEMPTIVE(state, TRUE);\
+	DREAMLUAU_SET_TICK_DEADLINE_MILLIS(250);\
+	var/result_rem = DREAMLUAU_LOAD(state, "return _exec.tick_remaining");\
+	assert_result(result_rem, "finished", 1);\
+	ASSERT(isnum(result_rem["return_values"][1]) && result_rem["return_values"][1] > 0 && result_rem["return_values"][1] <= 250);\
+	DREAMLUAU_SET_TICK_DEADLINE_MILLIS(5);\
+	var/result_loop = DREAMLUAU_LOAD(state, "local sum = 0; for i = 1, 2000000 do sum += 1 end; return sum");\
+	ASSERT(isnum(result_loop["elapsed_ms"]) && result_loop["elapsed_ms"] >= 0);\
+	var/list/done = awaken_with_tick_budget(state, result_loop, 5);\
+	ASSERT(done["sleeps"] > 0);\
+	assert_result(done["result"], "finished", list(2000000));\
+	ASSERT(isnum(done["result"]["elapsed_ms"]) && done["result"]["elapsed_ms"] >= 0);\
+	DREAMLUAU_SET_STATE_PREEMPTIVE(state, FALSE);\
+	DREAMLUAU_SET_TICK_DEADLINE_MILLIS(0);\
+	var/result_err = DREAMLUAU_LOAD(state, "local sum = 0; for i = 1, 10000 do sum += 1 end; return sum");\
+	assert_result(result_err, "error", errmsg = "execution limit reached");\
+	ASSERT(isnum(result_err["elapsed_ms"]) && result_err["elapsed_ms"] >= 0);\
+	DREAMLUAU_CLEAR_TICK_DEADLINE();\
+	var/result_cleared = DREAMLUAU_LOAD(state, "return _exec.tick_remaining");\
+	assert_result(result_cleared, "finished", list(null)),
+	DREAMLUAU_CLEAR_TICK_DEADLINE();)
+
+/proc/try_bad_opt_level(state)
+	try
+		DREAMLUAU_SET_STATE_OPTIMIZATION_LEVEL(state, 3)
+	catch(var/exception/e)
+		return "[e]"
+	return null
+
+TEST(optimization_level,
+	var/bad = try_bad_opt_level(state);\
+	ASSERT_FINDTEXT(bad, "optimization level must be 0, 1, or 2", "expected opt level error, got: [bad]");\
+	DREAMLUAU_SET_STATE_OPTIMIZATION_LEVEL(state, 1);\
+	var/result_o1 = DREAMLUAU_LOAD(state, "local function inner_fn(x) return x + 1 end; local function outer_fn() local y = inner_fn(nil); return y end; local _, tb = xpcall(outer_fn, debug.traceback); return tb");\
+	assert_result(result_o1, "finished", 1);\
+	ASSERT_FINDTEXT(result_o1["return_values"][1], "inner_fn", "expected inner_fn in O1 traceback");\
+	DREAMLUAU_SET_STATE_OPTIMIZATION_LEVEL(state, 2);\
+	var/result_o2 = DREAMLUAU_LOAD(state, "local function inner_fn(x) return x + 1 end; local function outer_fn() local y = inner_fn(nil); return y end; local _, tb = xpcall(outer_fn, debug.traceback); return tb");\
+	assert_result(result_o2, "finished", 1);\
+	ASSERT(!findtext(result_o2["return_values"][1], "inner_fn"));\
+	DREAMLUAU_SET_STATE_OPTIMIZATION_LEVEL(state, 0);\
+	var/result_o0 = DREAMLUAU_LOAD(state, "return 2 + 2");\
+	assert_result(result_o0, "finished", list(4)))
+
+/proc/find_state_stats(list/all_stats, target_state)
+	for(var/list/entry in all_stats)
+		if(entry["state"] == target_state)
+			return entry
+	return null
+
+TEST(state_stats,
+	DREAMLUAU_KILL_STATE(state);\
+	state = DREAMLUAU_NEW_STATE(TRUE);\
+	var/list/initial = DREAMLUAU_GET_STATE_STATS(state);\
+	ASSERT_EQ(initial["state"], state);\
+	ASSERT_EQ(initial["isolated"], TRUE);\
+	ASSERT_EQ(initial["memory_limit"], 4194304);\
+	ASSERT_EQ(initial["run_count"], 0);\
+	ASSERT(initial["memory_bytes"] > 0);\
+	var/r_fin = DREAMLUAU_LOAD(state, "big = string.rep('x', 131072); return #big");\
+	assert_result(r_fin, "finished", list(131072));\
+	var/r_slp = DREAMLUAU_LOAD(state, "sleep()");\
+	assert_result(r_slp, "sleep");\
+	var/r_yld = DREAMLUAU_LOAD(state, "coroutine.yield()");\
+	assert_result(r_yld, "yield");\
+	var/r_err = DREAMLUAU_LOAD(state, "error('boom')");\
+	assert_result(r_err, "error", errmsg = "boom");\
+	var/r_drop = DREAMLUAU_LOAD(state, "big = nil");\
+	assert_result(r_drop, "finished", 0);\
+	DREAMLUAU_COLLECT_GARBAGE(state);\
+	var/list/after = DREAMLUAU_GET_STATE_STATS(state);\
+	ASSERT_EQ(after["run_count"], 5);\
+	ASSERT_EQ(after["sleep_count"], 1);\
+	ASSERT_EQ(after["yield_count"], 1);\
+	ASSERT_EQ(after["error_count"], 1);\
+	ASSERT_EQ(after["sleeping_threads"], 1);\
+	ASSERT_EQ(after["yielded_threads"], 1);\
+	ASSERT(after["peak_memory_bytes"] > after["memory_bytes"]);\
+	ASSERT(after["total_exec_ms"] >= after["max_exec_ms"]);\
+	var/list/all_stats = DREAMLUAU_GET_ALL_STATS();\
+	var/list/mine = find_state_stats(all_stats, state);\
+	ASSERT(islist(mine));\
+	ASSERT_EQ(mine["run_count"], 5);\
+	DREAMLUAU_RESET_STATE_STATS(state);\
+	var/list/reset = DREAMLUAU_GET_STATE_STATS(state);\
+	ASSERT_EQ(reset["run_count"], 0);\
+	ASSERT_EQ(reset["sleep_count"], 0);\
+	ASSERT_EQ(reset["yield_count"], 0);\
+	ASSERT_EQ(reset["error_count"], 0);\
+	ASSERT_EQ(reset["total_exec_ms"], 0);\
+	ASSERT_EQ(reset["peak_memory_bytes"], reset["memory_bytes"]);\
+	ASSERT_EQ(reset["sleeping_threads"], 1))

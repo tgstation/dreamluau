@@ -7,11 +7,12 @@ use mlua::{
     prelude::{IntoLua, LuaResult, LuaValue},
     ExternalError, ExternalResult, Lua, Table,
 };
-use std::{collections::HashMap, ffi::CString};
+use rustc_hash::FxHashMap;
+use std::ffi::CString;
 
 pub fn convert_to_table(lua: &Lua, (list, deep): (LuaValue, Option<bool>)) -> LuaResult<Table> {
     with_value(lua, list, |list| {
-        convert_to_table_impl(lua, list, &mut HashMap::new(), deep.unwrap_or(false))
+        convert_to_table_impl(lua, list, &mut FxHashMap::default(), deep.unwrap_or(false))
     })
 }
 
@@ -19,7 +20,7 @@ fn populate_assoc_entries(
     lua: &Lua,
     table: &Table,
     entries: impl Iterator<Item = (ByondValue, ByondValue)>,
-    visited: &mut HashMap<ByondValue, Table>,
+    visited: &mut FxHashMap<ByondValue, Table>,
     deep: bool,
 ) -> LuaResult<()> {
     for (index, (key, value)) in entries.enumerate() {
@@ -46,7 +47,7 @@ fn populate_assoc_entries(
 fn convert_to_table_impl(
     lua: &Lua,
     list: &ByondValue,
-    visited: &mut HashMap<ByondValue, Table>,
+    visited: &mut FxHashMap<ByondValue, Table>,
     deep: bool,
 ) -> LuaResult<Table> {
     if !list.is_list() {
@@ -96,7 +97,7 @@ fn convert_to_table_impl(
 fn convert_to_table_isolated(
     lua: &Lua,
     list: &ByondValue,
-    visited: &mut HashMap<ByondValue, Table>,
+    visited: &mut FxHashMap<ByondValue, Table>,
     budget: &mut ConversionBudget,
 ) -> LuaResult<Table> {
     if let Some(table) = visited.get(list) {
@@ -128,7 +129,7 @@ fn convert_to_table_isolated(
 fn into_lua_isolated(
     value: ByondValue,
     lua: &Lua,
-    visited: &mut HashMap<ByondValue, Table>,
+    visited: &mut FxHashMap<ByondValue, Table>,
     budget: &mut ConversionBudget,
 ) -> LuaResult<LuaValue> {
     if value.is_null() {
@@ -171,7 +172,7 @@ impl IntoLua for Value {
                 .into_lua(lua);
         }
         if state_config(lua).isolated {
-            let mut visited = HashMap::new();
+            let mut visited = FxHashMap::default();
             let mut budget = ConversionBudget::for_lua(lua);
             into_lua_isolated(self.0, lua, &mut visited, &mut budget)
         } else {

@@ -11,12 +11,8 @@ use mlua::{
     prelude::{LuaResult, LuaValue},
     ExternalResult, Function, IntoLua, Lua, Table, Variadic,
 };
-use std::{
-    cell::RefCell,
-    cmp::Reverse,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::{cell::RefCell, cmp::Reverse, rc::Rc};
 
 const MAX_API_SPEC_DEPTH: usize = 16;
 
@@ -30,8 +26,8 @@ pub enum ApiEntry {
 pub struct ObjectApi {
     pub name: String,
     pub typepath: String,
-    pub read_vars: HashSet<String>,
-    pub methods: HashMap<String, String>,
+    pub read_vars: FxHashSet<String>,
+    pub methods: FxHashMap<String, String>,
 }
 
 pub enum ConstantValue {
@@ -63,7 +59,7 @@ pub struct StateCompiler(pub Compiler);
 #[derive(Default)]
 pub struct LoadedObjectApis(Vec<Rc<ObjectApi>>);
 
-type TemplateMap<T> = Option<HashMap<String, Rc<T>>>;
+type TemplateMap<T> = Option<FxHashMap<String, Rc<T>>>;
 type ConstantEntries = Vec<(String, ConstantValue)>;
 
 static API_TEMPLATES: MainThread<RefCell<TemplateMap<ApiEntries>>> =
@@ -202,7 +198,7 @@ pub fn define_api(
     let parsed = Rc::new(parse_api_table(&spec, 0)?);
     API_TEMPLATES.with_borrow_mut(|templates| {
         templates
-            .get_or_insert_with(HashMap::new)
+            .get_or_insert_with(FxHashMap::default)
             .insert(name, parsed);
     });
     Ok(())
@@ -279,8 +275,8 @@ pub fn define_object_api(
         )));
     }
 
-    let mut read_vars = HashSet::new();
-    let mut methods = HashMap::new();
+    let mut read_vars = FxHashSet::default();
+    let mut methods = FxHashMap::default();
     for (key, value) in spec.iter()? {
         if !key.is_string() {
             return Err(state_err(format!(
@@ -347,7 +343,9 @@ pub fn define_object_api(
         methods,
     });
     OBJECT_API_TEMPLATES.with_borrow_mut(|templates| {
-        templates.get_or_insert_with(HashMap::new).insert(name, api);
+        templates
+            .get_or_insert_with(FxHashMap::default)
+            .insert(name, api);
     });
     Ok(())
 }
@@ -473,7 +471,7 @@ pub fn define_constants(
     let parsed = Rc::new(entries);
     CONSTANT_TEMPLATES.with_borrow_mut(|templates| {
         templates
-            .get_or_insert_with(HashMap::new)
+            .get_or_insert_with(FxHashMap::default)
             .insert(name, parsed);
     });
     Ok(())

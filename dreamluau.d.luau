@@ -46,6 +46,8 @@ declare _exec: {
 	limit: number?,
 	--- Elapsed execution time in milliseconds for the current top-level call, including re-entrant DM calls.
 	time: number,
+	--- Remaining milliseconds before DM's shared tick deadline expires (`DREAMLUAU_SET_TICK_DEADLINE_MILLIS`), or `nil` if unset.
+	tick_remaining: number?,
 }
 
 --- Helpers for interacting with DM globals, objects, and procs. Omitted in isolated states.

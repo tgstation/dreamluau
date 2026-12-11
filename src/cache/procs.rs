@@ -8,13 +8,14 @@ use mlua::{
     prelude::{LuaError, LuaResult, LuaValue},
     AnyUserData, ExternalResult, Function, Lua, Variadic,
 };
-use std::{collections::HashMap, rc::Rc};
+use rustc_hash::FxHashMap;
+use std::rc::Rc;
 
 #[derive(Default)]
 pub struct ProcCache {
-    global: HashMap<String, Function>,
-    object: HashMap<String, Function>,
-    limited_methods: HashMap<(usize, String), Function>,
+    global: FxHashMap<String, Function>,
+    object: FxHashMap<String, Function>,
+    limited_methods: FxHashMap<(usize, String), Function>,
 }
 
 /// Gets or creates a lua function that calls the specified global proc.

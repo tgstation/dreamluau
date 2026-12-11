@@ -1,5 +1,6 @@
 use super::{
     exec_limit::{decrement_call_depth, increment_call_depth},
+    record_run_stats,
     sleep::take_sleep_flag,
     threads::{get_yielded_thread, pop_front_sleeping_thread, push_yielded_thread, NamedThread},
     usr::{pop_usr, push_usr},
@@ -7,6 +8,7 @@ use super::{
         entrypoint::insert_main_chunk,
         traceback::{pop_traceback_func, push_traceback_func},
     },
+    RunOutcome,
 };
 use crate::value::{
     safe_convert_lua_value_with_budget, ConversionBudget, ConversionVariant, Value,
@@ -15,6 +17,7 @@ use meowtonin::{ByondError, ByondResult, ByondValue, ToByond};
 use mlua::{
     chunk::ChunkMode, prelude::LuaValue, thread::ThreadStatus, IntoLuaMulti, Lua, Variadic,
 };
+use std::time::Instant;
 
 pub fn process_return_values(
     lua: &Lua,
@@ -41,44 +44,67 @@ pub fn run_thread<A: IntoLuaMulti>(
     push_usr();
     take_sleep_flag();
     increment_call_depth();
+    let call_start = Instant::now();
     let result = thread.thread.resume::<Variadic<LuaValue>>(args);
+    let elapsed_ms_f64 = call_start.elapsed().as_secs_f64() * 1000.0;
+    let elapsed_ms = elapsed_ms_f64 as f32;
     decrement_call_depth();
     pop_usr();
     pop_traceback_func();
-    let mut output = match result {
-        Ok(return_values) => match thread.thread.status() {
-            ThreadStatus::Finished => {
-                take_sleep_flag();
-                vec![("status", ByondValue::new_string("finished"))]
-            }
-            ThreadStatus::Resumable => {
-                match push_yielded_thread(lua, thread).map_err(ByondError::boxed)? {
-                    Some(index) => vec![
-                        ("status", ByondValue::new_string("yield")),
-                        ("index", index.to_byond()?),
-                    ],
-                    None => vec![("status", ByondValue::new_string("sleep"))],
+    let (outcome, mut output) = match result {
+        Ok(return_values) => {
+            let (outcome, header) = match thread.thread.status() {
+                ThreadStatus::Finished => {
+                    take_sleep_flag();
+                    (
+                        RunOutcome::Finished,
+                        vec![("status", ByondValue::new_string("finished"))],
+                    )
                 }
-            }
-            ThreadStatus::Running | ThreadStatus::Normal => {
-                unreachable!("Lua thread should not be running or normal after resume returns.")
-            }
-            ThreadStatus::Error => unreachable!(
-                "Lua threads that raise an error during execution should not return Ok from resume."
-            ),
+                ThreadStatus::Resumable => {
+                    match push_yielded_thread(lua, thread).map_err(ByondError::boxed)? {
+                        Some(index) => (
+                            RunOutcome::Yield,
+                            vec![
+                                ("status", ByondValue::new_string("yield")),
+                                ("index", index.to_byond()?),
+                            ],
+                        ),
+                        None => (
+                            RunOutcome::Sleep,
+                            vec![("status", ByondValue::new_string("sleep"))],
+                        ),
+                    }
+                }
+                ThreadStatus::Running | ThreadStatus::Normal => {
+                    unreachable!("Lua thread should not be running or normal after resume returns.")
+                }
+                ThreadStatus::Error => unreachable!(
+                    "Lua threads that raise an error during execution should not return Ok from resume."
+                ),
+            };
+            (
+                outcome,
+                header
+                    .into_iter()
+                    .chain(process_return_values(lua, return_values)?)
+                    .collect(),
+            )
         }
-        .into_iter()
-        .chain(process_return_values(lua, return_values)?)
-        .collect(),
         Err(e) => {
             take_sleep_flag();
-            vec![
-                ("status", ByondValue::new_string("error")),
-                ("message", ByondValue::new_string_owned(e.to_string())),
-            ]
+            (
+                RunOutcome::Error,
+                vec![
+                    ("status", ByondValue::new_string("error")),
+                    ("message", ByondValue::new_string_owned(e.to_string())),
+                ],
+            )
         }
     };
+    record_run_stats(lua, elapsed_ms_f64, outcome);
     output.push(("name", ByondValue::new_string_owned(name)));
+    output.push(("elapsed_ms", elapsed_ms.to_byond()?));
     output.to_byond()
 }
 

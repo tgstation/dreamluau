@@ -108,6 +108,10 @@ If set, the execution limit, rounded to the nearest millisecond.
 
 The length of successive time luau code has been executed, including recursive calls to DM and back into luau, rounded to the nearest millisecond.
 
+### tick_remaining: integer?
+
+If DM set a shared tick deadline via `DREAMLUAU_SET_TICK_DEADLINE_MILLIS`, the remaining milliseconds before that deadline expires (clamped to `0`), or `nil` when no tick deadline is active.
+
 ## dm
 
 The `dm` module includes fields and functions for basic interaction with DM.
@@ -223,7 +227,7 @@ States created with `DREAMLUAU_NEW_STATE(TRUE)` run in a restricted sandbox suit
 - **Omitted globals:** `dm`, `list`, `pointer`, `package`, and `require` are not exposed (including Luau's built-in filesystem `require`).
 - **Text-only loading:** `DREAMLUAU_LOAD` and `loadstring` only accept Luau source text, never compiled bytecode.
 - **Resource limits:** isolated states default to a 4 MiB memory limit (configurable via `DREAMLUAU_SET_STATE_MEMORY_LIMIT`) and cap Lua-to-DM / DM-to-Lua table conversion at 32 levels of nesting and 4096 total entries.
-- **Preemptive yielding:** calling `DREAMLUAU_SET_STATE_PREEMPTIVE(state, TRUE)` makes any state (isolated or not) pause and queue as `"status" = "sleep"` when it reaches its execution limit, so DM can resume it across ticks with `DREAMLUAU_AWAKEN` without scripts calling `sleep()` manually. Non-yieldable C-call/metamethod frames still error after a brief grace window.
+- **Preemptive yielding:** calling `DREAMLUAU_SET_STATE_PREEMPTIVE(state, TRUE)` makes any state (isolated or not) pause and queue as `"status" = "sleep"` when it reaches its execution limit or a shared tick deadline set via `DREAMLUAU_SET_TICK_DEADLINE_MILLIS`, so DM can resume it across ticks with `DREAMLUAU_AWAKEN` without scripts calling `sleep()` manually. Non-yieldable C-call/metamethod frames still error after a brief grace window.
 - **DM value conversion:** plain DM `/list` and `/alist` values passed from DM are deep-copied into pure Lua tables (preserving cycles; skipping associative entries whose keys convert to `nil`). Non-list refs become `nil` unless they match a loaded object API. `vars` and pseudo-lists (`contents`, `overlays`, etc.) are never exposed.
 - **Host APIs:** DM can define reusable API templates with `DREAMLUAU_DEFINE_API(name, spec)` and mount their top-level keys onto a state's globals with `DREAMLUAU_LOAD_API(state, name)`. Nested API tables are read-only, and leaf functions invoke the registered DM global proc as `(state_id, list/arguments)`. Data globals can be injected via `DREAMLUAU_SET_GLOBAL(state, name, value)`.
 - **Compile-time constant libraries:** DM can define reusable constant tables (`null`, numbers, strings) with `DREAMLUAU_DEFINE_CONSTANTS(name, list)` and attach them via `DREAMLUAU_LOAD_CONSTANTS(state, name)` before loading scripts. Static `name.MEMBER` reads fold directly into bytecode constants, and a read-only `name` table is mounted in `_G` so dynamic `name[key]` lookups also work.

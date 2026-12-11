@@ -10,7 +10,10 @@ pub use api::{
     define_api, define_constants, define_object_api, load_api, load_constants, load_object_api,
     set_global,
 };
-pub use exec_limit::{clear_execution_limit, set_execution_limit_millis, set_execution_limit_secs};
+pub use exec_limit::{
+    clear_execution_limit, clear_tick_deadline, set_execution_limit_millis,
+    set_execution_limit_secs, set_tick_deadline_millis,
+};
 use exec_limit::{
     limiting_interrupt, set_state_execution_limit, set_state_preemptive_yielding, StateExecLimit,
 };
@@ -41,6 +44,91 @@ pub struct StateConfig {
     pub isolated: bool,
     pub max_conversion_depth: Option<usize>,
     pub max_conversion_entries: Option<usize>,
+}
+
+pub struct StateStats {
+    pub memory_limit: usize,
+    pub peak_memory_bytes: usize,
+    pub total_exec_ms: f64,
+    pub max_exec_ms: f64,
+    pub run_count: usize,
+    pub sleep_count: usize,
+    pub yield_count: usize,
+    pub error_count: usize,
+}
+
+#[derive(Copy, Clone)]
+pub(crate) enum RunOutcome {
+    Finished,
+    Sleep,
+    Yield,
+    Error,
+}
+
+pub(crate) fn record_run_stats(lua: &Lua, elapsed_ms: f64, outcome: RunOutcome) {
+    let used = lua.used_memory();
+    let mut stats = lua.app_data_mut::<StateStats>().unwrap();
+    stats.peak_memory_bytes = stats.peak_memory_bytes.max(used);
+    stats.total_exec_ms += elapsed_ms;
+    stats.max_exec_ms = stats.max_exec_ms.max(elapsed_ms);
+    stats.run_count = stats.run_count.saturating_add(1);
+    match outcome {
+        RunOutcome::Finished => {}
+        RunOutcome::Sleep => stats.sleep_count = stats.sleep_count.saturating_add(1),
+        RunOutcome::Yield => stats.yield_count = stats.yield_count.saturating_add(1),
+        RunOutcome::Error => stats.error_count = stats.error_count.saturating_add(1),
+    }
+}
+
+fn state_stats_to_byond(lua: &Lua) -> ByondResult<ByondValue> {
+    let cfg = state_config(lua);
+    let memory_bytes = lua.used_memory();
+    let (
+        memory_limit,
+        peak_memory_bytes,
+        total_exec_ms,
+        max_exec_ms,
+        run_count,
+        sleep_count,
+        yield_count,
+        error_count,
+    ) = {
+        let mut stats = lua.app_data_mut::<StateStats>().unwrap();
+        stats.peak_memory_bytes = stats.peak_memory_bytes.max(memory_bytes);
+        (
+            stats.memory_limit,
+            stats.peak_memory_bytes,
+            stats.total_exec_ms as f32,
+            stats.max_exec_ms as f32,
+            stats.run_count,
+            stats.sleep_count,
+            stats.yield_count,
+            stats.error_count,
+        )
+    };
+    let (sleeping_threads, yielded_threads) = {
+        let threads = lua.app_data_ref::<Threads>().unwrap();
+        (
+            threads.sleeps.len(),
+            threads.yields.iter().filter(|t| t.is_some()).count(),
+        )
+    };
+    vec![
+        ("state", cfg.state_id.to_byond()?),
+        ("isolated", cfg.isolated.to_byond()?),
+        ("memory_bytes", memory_bytes.to_byond()?),
+        ("peak_memory_bytes", peak_memory_bytes.to_byond()?),
+        ("memory_limit", memory_limit.to_byond()?),
+        ("total_exec_ms", total_exec_ms.to_byond()?),
+        ("max_exec_ms", max_exec_ms.to_byond()?),
+        ("run_count", run_count.to_byond()?),
+        ("sleep_count", sleep_count.to_byond()?),
+        ("yield_count", yield_count.to_byond()?),
+        ("error_count", error_count.to_byond()?),
+        ("sleeping_threads", sleeping_threads.to_byond()?),
+        ("yielded_threads", yielded_threads.to_byond()?),
+    ]
+    .to_byond()
 }
 
 pub fn state_config(lua: &Lua) -> StateConfig {
@@ -101,6 +189,20 @@ pub fn new_state(
         lua.set_memory_limit(DEFAULT_ISOLATED_MEMORY_LIMIT)
             .map_err(ByondError::boxed)?;
     }
+    lua.set_app_data(StateStats {
+        memory_limit: if isolated {
+            DEFAULT_ISOLATED_MEMORY_LIMIT
+        } else {
+            0
+        },
+        peak_memory_bytes: lua.used_memory(),
+        total_exec_ms: 0.0,
+        max_exec_ms: 0.0,
+        run_count: 0,
+        sleep_count: 0,
+        yield_count: 0,
+        error_count: 0,
+    });
 
     STATES.with_borrow_mut(|states| {
         if new_state_index < states.len() {
@@ -135,8 +237,8 @@ pub fn is_isolated(
 /// Load and execute a Luau script in the state.
 ///
 /// Returns an associative list with `"status"` (`"finished"`, `"sleep"`, `"yield"`,
-/// or `"error"`), `"name"`, and status-specific fields (`"return_values"`, `"variants"`,
-/// `"index"`, or `"message"`).
+/// or `"error"`), `"name"`, `"elapsed_ms"`, and status-specific fields (`"return_values"`,
+/// `"variants"`, `"index"`, or `"message"`).
 #[byond_fn(name = "DREAMLUAU_LOAD")]
 pub fn load(
     /// handle to the state
@@ -381,6 +483,7 @@ pub fn set_state_memory_limit(
 ) -> ByondResult<()> {
     let lua = get_state(state)?;
     lua.set_memory_limit(limit).map_err(ByondError::boxed)?;
+    lua.app_data_mut::<StateStats>().unwrap().memory_limit = limit;
     Ok(())
 }
 
@@ -392,6 +495,7 @@ pub fn clear_state_memory_limit(
 ) -> ByondResult<()> {
     let lua = get_state(state)?;
     lua.set_memory_limit(0).map_err(ByondError::boxed)?;
+    lua.app_data_mut::<StateStats>().unwrap().memory_limit = 0;
     Ok(())
 }
 
@@ -403,4 +507,78 @@ pub fn get_state_memory_usage(
 ) -> ByondResult<usize> {
     let lua = get_state(state)?;
     Ok(lua.used_memory())
+}
+
+/// Return memory, execution time, and thread statistics for a state.
+///
+/// Returns an associative list with `"state"`, `"isolated"`, `"memory_bytes"`,
+/// `"peak_memory_bytes"`, `"memory_limit"`, `"total_exec_ms"`, `"max_exec_ms"`,
+/// `"run_count"`, `"sleep_count"`, `"yield_count"`, `"error_count"`,
+/// `"sleeping_threads"`, and `"yielded_threads"`.
+#[byond_fn(name = "DREAMLUAU_GET_STATE_STATS")]
+pub fn get_state_stats(
+    /// handle to the state
+    state: usize,
+) -> ByondResult<ByondValue> {
+    let lua = get_state(state)?;
+    state_stats_to_byond(&lua)
+}
+
+/// Return memory, execution time, and thread statistics for every live state.
+#[byond_fn(name = "DREAMLUAU_GET_ALL_STATS")]
+pub fn get_all_stats() -> ByondResult<Vec<ByondValue>> {
+    let live: Vec<Rc<Lua>> = STATES.with_borrow(|states| {
+        states
+            .iter()
+            .filter_map(|slot| slot.as_ref().cloned())
+            .collect()
+    });
+    live.iter().map(|lua| state_stats_to_byond(lua)).collect()
+}
+
+/// Reset cumulative execution counters and peak memory tracking for a state.
+#[byond_fn(name = "DREAMLUAU_RESET_STATE_STATS")]
+pub fn reset_state_stats(
+    /// handle to the state
+    state: usize,
+) -> ByondResult<()> {
+    let lua = get_state(state)?;
+    let used = lua.used_memory();
+    let mut stats = lua.app_data_mut::<StateStats>().unwrap();
+    stats.peak_memory_bytes = used;
+    stats.total_exec_ms = 0.0;
+    stats.max_exec_ms = 0.0;
+    stats.run_count = 0;
+    stats.sleep_count = 0;
+    stats.yield_count = 0;
+    stats.error_count = 0;
+    Ok(())
+}
+
+/// Set a state's Luau compiler optimization level for subsequently loaded chunks (`0`, `1`, or `2`).
+///
+/// - `0`: no optimizations (fastest compile time, exact line/frame info)
+/// - `1`: baseline optimizations without hurting debuggability (default)
+/// - `2`: aggressive optimizations including function inlining and loop unrolling
+#[byond_fn(name = "DREAMLUAU_SET_STATE_OPTIMIZATION_LEVEL")]
+pub fn set_state_optimization_level(
+    /// handle to the state
+    state: usize,
+    /// optimization level (0, 1, or 2)
+    level: u8,
+) -> ByondResult<()> {
+    if level > 2 {
+        return Err(state_err(format!(
+            "optimization level must be 0, 1, or 2, got {level}"
+        )));
+    }
+    let lua = get_state(state)?;
+    let updated = {
+        let mut compiler_state = lua.app_data_mut::<StateCompiler>().unwrap();
+        let compiler = compiler_state.0.clone().set_optimization_level(level);
+        compiler_state.0 = compiler.clone();
+        compiler
+    };
+    lua.set_compiler(updated);
+    Ok(())
 }

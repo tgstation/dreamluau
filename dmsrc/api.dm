@@ -69,6 +69,12 @@
 #define DREAMLUAU_CLEAR_STATE_MEMORY_LIMIT(state) __DREAMLUAU_EXT(__dreamluau_clear_state_memory_limit, "byond:clear_state_memory_limit")(state)
 /* This comment bypasses grep checks */ var/static/__dreamluau_clear_state_memory_limit
 
+/// Clear the shared game-tick deadline set by `DREAMLUAU_SET_TICK_DEADLINE_MILLIS`.
+///
+/// Rust: `fn clear_tick_deadline()`
+#define DREAMLUAU_CLEAR_TICK_DEADLINE(...) __DREAMLUAU_EXT(__dreamluau_clear_tick_deadline, "byond:clear_tick_deadline")()
+/* This comment bypasses grep checks */ var/static/__dreamluau_clear_tick_deadline
+
 /// Run full garbage collection cycles on the state to release unreachable userdata references.
 ///
 /// Arguments:
@@ -124,6 +130,12 @@
 #define DREAMLUAU_DEFINE_OBJECT_API(name, typepath, spec) __DREAMLUAU_EXT(__dreamluau_define_object_api, "byond:define_object_api")(name, typepath, spec)
 /* This comment bypasses grep checks */ var/static/__dreamluau_define_object_api
 
+/// Return memory, execution time, and thread statistics for every live state.
+///
+/// Rust: `fn get_all_stats() -> ByondResult<Vec<ByondValue>>`
+#define DREAMLUAU_GET_ALL_STATS(...) __DREAMLUAU_EXT(__dreamluau_get_all_stats, "byond:get_all_stats")()
+/* This comment bypasses grep checks */ var/static/__dreamluau_get_all_stats
+
 /// Copy the state's global table into DM as `list("values" = ..., "variants" = ...)`.
 ///
 /// Arguments:
@@ -141,6 +153,20 @@
 /// Rust: `fn get_state_memory_usage(state: usize) -> ByondResult<usize>`
 #define DREAMLUAU_GET_STATE_MEMORY_USAGE(state) __DREAMLUAU_EXT(__dreamluau_get_state_memory_usage, "byond:get_state_memory_usage")(state)
 /* This comment bypasses grep checks */ var/static/__dreamluau_get_state_memory_usage
+
+/// Return memory, execution time, and thread statistics for a state.
+///
+/// Returns an associative list with `"state"`, `"isolated"`, `"memory_bytes"`,
+/// `"peak_memory_bytes"`, `"memory_limit"`, `"total_exec_ms"`, `"max_exec_ms"`,
+/// `"run_count"`, `"sleep_count"`, `"yield_count"`, `"error_count"`,
+/// `"sleeping_threads"`, and `"yielded_threads"`.
+///
+/// Arguments:
+/// * state - handle to the state
+///
+/// Rust: `fn get_state_stats(state: usize) -> ByondResult<ByondValue>`
+#define DREAMLUAU_GET_STATE_STATS(state) __DREAMLUAU_EXT(__dreamluau_get_state_stats, "byond:get_state_stats")(state)
+/* This comment bypasses grep checks */ var/static/__dreamluau_get_state_stats
 
 /// Retrieve the Luau callstack for the specified re-entry level (1 = innermost Luau caller),
 /// or null if `index` is out of range.
@@ -202,8 +228,8 @@
 /// Load and execute a Luau script in the state.
 ///
 /// Returns an associative list with `"status"` (`"finished"`, `"sleep"`, `"yield"`,
-/// or `"error"`), `"name"`, and status-specific fields (`"return_values"`, `"variants"`,
-/// `"index"`, or `"message"`).
+/// or `"error"`), `"name"`, `"elapsed_ms"`, and status-specific fields (`"return_values"`,
+/// `"variants"`, `"index"`, or `"message"`).
 ///
 /// Arguments:
 /// * state - handle to the state
@@ -264,6 +290,15 @@
 /// Rust: `fn new_state(isolate: Option<bool>) -> ByondResult<usize>`
 #define DREAMLUAU_NEW_STATE(isolate...) __DREAMLUAU_EXT(__dreamluau_new_state, "byond:new_state")(isolate)
 /* This comment bypasses grep checks */ var/static/__dreamluau_new_state
+
+/// Reset cumulative execution counters and peak memory tracking for a state.
+///
+/// Arguments:
+/// * state - handle to the state
+///
+/// Rust: `fn reset_state_stats(state: usize) -> ByondResult<()>`
+#define DREAMLUAU_RESET_STATE_STATS(state) __DREAMLUAU_EXT(__dreamluau_reset_state_stats, "byond:reset_state_stats")(state)
+/* This comment bypasses grep checks */ var/static/__dreamluau_reset_state_stats
 
 /// Resume a yielded thread in the state.
 ///
@@ -382,6 +417,20 @@
 #define DREAMLUAU_SET_STATE_MEMORY_LIMIT(state, limit) __DREAMLUAU_EXT(__dreamluau_set_state_memory_limit, "byond:set_state_memory_limit")(state, limit)
 /* This comment bypasses grep checks */ var/static/__dreamluau_set_state_memory_limit
 
+/// Set a state's Luau compiler optimization level for subsequently loaded chunks (`0`, `1`, or `2`).
+///
+/// - `0`: no optimizations (fastest compile time, exact line/frame info)
+/// - `1`: baseline optimizations without hurting debuggability (default)
+/// - `2`: aggressive optimizations including function inlining and loop unrolling
+///
+/// Arguments:
+/// * state - handle to the state
+/// * level - optimization level (0, 1, or 2)
+///
+/// Rust: `fn set_state_optimization_level(state: usize, level: u8) -> ByondResult<()>`
+#define DREAMLUAU_SET_STATE_OPTIMIZATION_LEVEL(state, level) __DREAMLUAU_EXT(__dreamluau_set_state_optimization_level, "byond:set_state_optimization_level")(state, level)
+/* This comment bypasses grep checks */ var/static/__dreamluau_set_state_optimization_level
+
 /// Enable or disable preemptive yielding when a state hits its execution limit.
 ///
 /// When enabled, hitting the execution limit pauses the thread and queues it as a sleeping
@@ -396,6 +445,20 @@
 /// Rust: `fn set_state_preemptive(state: usize, enabled: bool) -> ByondResult<()>`
 #define DREAMLUAU_SET_STATE_PREEMPTIVE(state, enabled) __DREAMLUAU_EXT(__dreamluau_set_state_preemptive, "byond:set_state_preemptive")(state, enabled)
 /* This comment bypasses grep checks */ var/static/__dreamluau_set_state_preemptive
+
+/// Set a shared wall-clock deadline for the current game tick, in milliseconds from now.
+///
+/// All Luau runs share this deadline alongside any per-state or global execution limit
+/// (whichever expires first wins). Values `<= 0` expire immediately. On states with
+/// preemptive yielding enabled, hitting the deadline pauses the thread as `"sleep"` so DM
+/// can resume it on the next tick via `DREAMLUAU_AWAKEN`.
+///
+/// Arguments:
+/// * limit - remaining tick budget in milliseconds
+///
+/// Rust: `fn set_tick_deadline_millis(limit: f32) -> ByondResult<()>`
+#define DREAMLUAU_SET_TICK_DEADLINE_MILLIS(limit) __DREAMLUAU_EXT(__dreamluau_set_tick_deadline_millis, "byond:set_tick_deadline_millis")(limit)
+/* This comment bypasses grep checks */ var/static/__dreamluau_set_tick_deadline_millis
 
 /// Pass a mob/value to be exposed as `dm.usr` on the next Luau invocation.
 ///

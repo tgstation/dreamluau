@@ -259,3 +259,9 @@ simple_test!(library_constants);
 simple_test!(incremental_gc_step);
 
 simple_test!(warn_wrapper);
+
+simple_test!(tick_deadline);
+
+simple_test!(optimization_level);
+
+simple_test!(state_stats);

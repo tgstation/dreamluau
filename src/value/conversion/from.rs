@@ -5,10 +5,8 @@ use mlua::{
     prelude::{FromLua, Lua, LuaError, LuaResult, LuaValue},
     ExternalError, ExternalResult, Table, Variadic,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    os::raw::c_void,
-};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::os::raw::c_void;
 
 pub struct ConversionBudget {
     depth: usize,
@@ -121,9 +119,9 @@ fn convert_lua_value(
     lua: &Lua,
     value: LuaValue,
     safe: bool,
-    visited: &mut HashMap<*const c_void, Value>,
+    visited: &mut FxHashMap<*const c_void, Value>,
     budget: &mut ConversionBudget,
-    dedup_errors: Option<&mut HashSet<String>>,
+    dedup_errors: Option<&mut FxHashSet<String>>,
 ) -> LuaResult<(Value, ConversionVariant)> {
     match value {
         LuaValue::Table(t) => convert_from_table_impl(lua, t, safe, visited, budget),
@@ -184,7 +182,7 @@ pub fn safe_convert_lua_value_with_budget(
     value: LuaValue,
     budget: &mut ConversionBudget,
 ) -> (Value, ConversionVariant) {
-    convert_lua_value(lua, value, true, &mut HashMap::new(), budget, None).unwrap()
+    convert_lua_value(lua, value, true, &mut FxHashMap::default(), budget, None).unwrap()
 }
 
 pub fn convert_lua_args_with_budget(lua: &Lua, args: Variadic<LuaValue>) -> LuaResult<ByondValue> {
@@ -192,7 +190,14 @@ pub fn convert_lua_args_with_budget(lua: &Lua, args: Variadic<LuaValue>) -> LuaR
     budget.consume_entries(args.len())?;
     let mut converted = Vec::with_capacity(args.len());
     for arg in args {
-        let (val, _) = convert_lua_value(lua, arg, false, &mut HashMap::new(), &mut budget, None)?;
+        let (val, _) = convert_lua_value(
+            lua,
+            arg,
+            false,
+            &mut FxHashMap::default(),
+            &mut budget,
+            None,
+        )?;
         converted.push(val);
     }
     converted.to_byond().into_lua_err()
@@ -200,7 +205,8 @@ pub fn convert_lua_args_with_budget(lua: &Lua, args: Variadic<LuaValue>) -> LuaR
 
 pub fn convert_from_table(lua: &Lua, table: Table) -> LuaResult<Value> {
     let mut budget = ConversionBudget::for_lua(lua);
-    convert_from_table_impl(lua, table, false, &mut HashMap::new(), &mut budget).map(|(v, _)| v)
+    convert_from_table_impl(lua, table, false, &mut FxHashMap::default(), &mut budget)
+        .map(|(v, _)| v)
 }
 
 /// Converts a table to a list, ignoring errors, but potentially risking skipping entries.
@@ -211,14 +217,14 @@ pub fn convert_from_table(lua: &Lua, table: Table) -> LuaResult<Value> {
 /// will be replaced with their error messages.
 pub fn safe_convert_from_table(lua: &Lua, table: Table) -> LuaResult<(Value, ConversionVariant)> {
     let mut budget = ConversionBudget::for_lua(lua);
-    convert_from_table_impl(lua, table, true, &mut HashMap::new(), &mut budget)
+    convert_from_table_impl(lua, table, true, &mut FxHashMap::default(), &mut budget)
 }
 
 fn convert_from_table_impl(
     lua: &Lua,
     table: Table,
     safe: bool,
-    visited: &mut HashMap<*const c_void, Value>,
+    visited: &mut FxHashMap<*const c_void, Value>,
     budget: &mut ConversionBudget,
 ) -> LuaResult<(Value, ConversionVariant)> {
     let ptr = table.to_pointer();
@@ -245,7 +251,7 @@ fn convert_from_table_inner(
     table: Table,
     ptr: *const c_void,
     safe: bool,
-    visited: &mut HashMap<*const c_void, Value>,
+    visited: &mut FxHashMap<*const c_void, Value>,
     budget: &mut ConversionBudget,
 ) -> LuaResult<(Value, ConversionVariant)> {
     let mut pairs = Vec::new();
@@ -272,7 +278,7 @@ fn convert_from_table_inner(
     let list = ByondValue::new_list().into_lua_err()?;
     visited.insert(ptr, Value(list.clone()));
     let mut variants: Vec<Option<ConversionKVP>> = vec![];
-    let mut key_error_messages: HashSet<String> = HashSet::new();
+    let mut key_error_messages: FxHashSet<String> = FxHashSet::default();
     // Ensure integers (and floats that are exactly equal to integers) come before floats, which come before everything else.
     // BYOND does not allow floats as list indices, and writing to a list by integer index after writing to it by assoc index
     // risks clobbering an assoc entry.
