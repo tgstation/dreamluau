@@ -3,17 +3,30 @@ on:
   push:
     branches:
       - master
+    paths:
+      - "**/*.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "tests/**"
+      - "dmsrc/**"
+      - "scripts/**"
+      - ".github/workflows/rust.yml"
   pull_request:
     branches:
       - master
+    paths:
+      - "**/*.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "tests/**"
+      - "dmsrc/**"
+      - "scripts/**"
+      - ".github/workflows/rust.yml"
   workflow_dispatch:
     inputs:
-      force_rebuild:
-        description: "Force Rebuild"
-        required: false
-        type: "boolean"
       release:
         description: "Prepare Release"
+        required: false
         type: "choice"
         default: "No Release"
         options:
@@ -21,25 +34,8 @@ on:
           - "Dry Run"
           - "Full Release"
 jobs:
-  check-should-rebuild:
-    outputs:
-      should-rebuild: ${{ (inputs.release && inputs.release != 'No Release') || inputs.force_rebuild || steps.changed-files.outputs.any_changed }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v1
-        if: ${{ (inputs.release && inputs.release != 'No Release') && !inputs.force_rebuild }}
-      - name: Check Modified Files
-        uses: tj-actions/changed-files@v44
-        if: ${{ (inputs.release && inputs.release != 'No Release') && !inputs.force_rebuild }}
-        id: changed-files
-        with:
-          files: |
-            **/*.rs
-            Cargo.lock
   build-windows:
     runs-on: windows-latest
-    needs: check-should-rebuild
-    if: ${{ needs.check-should-rebuild.outputs.should-rebuild == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -63,8 +59,6 @@ jobs:
           path: target/i686-pc-windows-msvc/release/dreamluau.dll
   build-linux:
     runs-on: ubuntu-latest
-    needs: check-should-rebuild
-    if: ${{ needs.check-should-rebuild.outputs.should-rebuild == 'true' }}
     env:
       BYOND_MAJOR: 516
       BYOND_MINOR: 1674
@@ -75,7 +69,7 @@ jobs:
       - run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install g++-multilib zlib1g-dev:i386 libcurl4:i386
+          sudo apt-get install -y g++-multilib zlib1g-dev:i386 libcurl4:i386
           ./scripts/install_byond.sh
 
       - uses: dtolnay/rust-toolchain@stable
@@ -116,11 +110,11 @@ jobs:
           path: artifacts
       - name: Get changelog
         run: |
-          VERSION=`grep -Po '(?<=^version = ")([^"]+)' ./Cargo.toml`
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-          CHANGELOG_ENTRY=`grep --color=never -m 1 -Po '## \K(\[[0-9\.]+\].*)' CHANGELOG.md`
-          mkdir tmp
-          `bash ./scripts/extract_changelog.sh $CHANGELOG_ENTRY > ./tmp/CHANGELOG.md`
+          VERSION=$(grep -Po '(?<=^version = ")([^"]+)' ./Cargo.toml)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          CHANGELOG_ENTRY=$(grep --color=never -m 1 -Po '## \K(\[[0-9\.]+\].*)' CHANGELOG.md)
+          mkdir -p tmp
+          bash ./scripts/extract_changelog.sh "$CHANGELOG_ENTRY" > ./tmp/CHANGELOG.md
       - name: Get Tags
         id: tags
         uses: octokit/request-action@v2.x
@@ -130,13 +124,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Validate Tag is New
         if: ${{ contains(steps.tags.outputs.data.*.ref, format('refs/tags/{0}', env.VERSION)) }}
+        env:
+          INPUT_RELEASE: ${{ inputs.release }}
         run: |
-          if [[ $INPUT_release -eq 'Full Release']]
-          then
-          echo "::error::A release with the tag \"$VERSION\" already exists."
-          exit 1
+          if [[ "$INPUT_RELEASE" == "Full Release" ]]; then
+            echo "::error::A release with the tag \"$VERSION\" already exists."
+            exit 1
           else
-          echo "::warning:::A release with the tag \"$VERSION\" already exists."
+            echo "::warning::A release with the tag \"$VERSION\" already exists."
           fi
       - name: Upload Changelog (Dry Run)
         if: ${{ inputs.release == 'Dry Run' }}
@@ -158,3 +153,4 @@ jobs:
             ${{ steps.download_artifacts.outputs.download-path }}/dreamluau_linux/libdreamluau.so
             ${{ steps.download_artifacts.outputs.download-path }}/dreamluau_windows/dreamluau.dll
             dmsrc/api.dm
+            dreamluau.d.luau

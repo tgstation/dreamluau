@@ -184,7 +184,7 @@ TEST(traceback,
 	var/result_2 = DREAMLUAU_CALL_FUNCTION(state, list("outer_fn"), list(O));\
 	assert_result(result_2, "finished", 1);\
 	var/trace = result_2["return_values"][1];\
-	ASSERT_EQ_MSG(trace, "inner fn(\"hi\", 42, the trace_obj (/obj))\nouter fn(the trace_obj (/obj))", "unexpected traceback: [trace]"))
+	ASSERT_EQ_MSG(trace, "inner fn(\"hi\", 42, the trace_obj (/obj)) \[input:1\]\nouter fn(the trace_obj (/obj)) \[input:1\]", "unexpected traceback: [trace]"))
 
 TEST(require_module,
 	fdel("test_req_mod.luau");\
