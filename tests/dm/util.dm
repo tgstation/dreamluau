@@ -5,7 +5,7 @@
 
 #define ASSERT_EQ(l, r) ASSERT_EQ_MSG(l, r, "[#l] == [r]")
 
-#define ASSERT_FINDTEXT(value, needle, msg) if(!findtext(needle, value)) \
+#define ASSERT_FINDTEXT(value, needle, msg) if(!findtext(value, needle)) \
 {\
 	throw EXCEPTION("Assertion failed: [##msg]");\
 }

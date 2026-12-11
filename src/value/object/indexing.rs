@@ -1,77 +1,80 @@
-use meowtonin::ByondValue;
-use mlua::prelude::{LuaError, LuaResult};
-
-use crate::{
-    traits::AsPrintedExternalResult,
-    types::{
-        can_index_at_all, can_index_by_anything, can_index_by_number, can_index_by_string,
-        is_valid_proc_index_for_value, is_valid_var_index_for_value, type_name_for_obj,
-    },
+use crate::types::{
+    is_valid_proc_index_for_value, is_valid_var_index_for_value, type_name_for_obj,
 };
+use meowtonin::{ByondValue, FromByond};
+use mlua::{
+    prelude::{LuaError, LuaResult},
+    ExternalResult,
+};
+use std::ffi::CString;
+
+pub enum ValidatedIndex {
+    List,
+    Member(String),
+}
 
 /// Checks if `object` can be indexed into with the given `index`.
 ///
-/// Accounts for types that can only be indexed by certain kinds of values
-/// (e.g. datums and datum-like types can only be indexed by string, non-standard lists can only be indexed by string or number)
-pub fn validate_index(object: &ByondValue, index: &ByondValue) -> LuaResult<()> {
-    if !can_index_at_all(object) {
-        Err(LuaError::external(format!(
+/// Returns `ValidatedIndex::Member(key)` with the decoded UTF-8 string for
+/// non-list objects so callers do not need a second `Byond_ToString` round trip.
+pub fn validate_index(object: &ByondValue, index: &ByondValue) -> LuaResult<ValidatedIndex> {
+    let object_type = object.get_type();
+    if !object_type.can_index_at_all() {
+        return Err(LuaError::external(format!(
             "Cannot index objects of type \"{}\"",
             type_name_for_obj(object)
-        )))
-    } else if can_index_by_anything(object) {
-        Ok(())
-    } else if can_index_by_string(object) {
+        )));
+    }
+    if object_type.can_index_by_anything() {
+        return Ok(ValidatedIndex::List);
+    }
+    if object_type.can_index_by_string() {
         if index.is_string() {
-            let index_string = index.get_string_bytes().into_printed_external()?;
-            if is_valid_var_index_for_value(index_string.as_slice(), object)
-                || std::str::from_utf8(index_string.as_slice())
-                    .is_ok_and(|index_str| is_valid_proc_index_for_value(index_str, object))
-            {
-                Ok(())
-            } else if let Ok(index_string) = String::from_utf8(index_string) {
-                Err(LuaError::external(format!(
-                    "\"{index_string}\" is not a valid index for objects of type \"{}\"",
-                    type_name_for_obj(object)
-                )))
-            } else {
-                Err(LuaError::external(format!(
+            let Ok(key) = CString::from_byond_ref(index).into_lua_err()?.into_string() else {
+                return Err(LuaError::external(format!(
                     "Invalid UTF-8 strings cannot be indices for objects of type \"{}\"",
                     type_name_for_obj(object)
-                )))
+                )));
+            };
+            if is_valid_var_index_for_value(&key, object) || is_valid_proc_index_for_value(object) {
+                return Ok(if object.is_list() {
+                    ValidatedIndex::List
+                } else {
+                    ValidatedIndex::Member(key)
+                });
             }
-        } else if index.is_number() {
-            if can_index_by_number(object) {
-                Ok(())
-            } else {
-                Err(LuaError::external(format!(
-                    "Objects of type \"{}\" can only be indexed by string, got \"{}\"",
-                    type_name_for_obj(object),
-                    type_name_for_obj(index)
-                )))
-            }
-        } else {
-            Err(LuaError::external(format!(
-                "Objects of type \"{}\" can only be indexed by string or number, got \"{}\"",
-                type_name_for_obj(object),
-                type_name_for_obj(index)
-            )))
+            return Err(LuaError::external(format!(
+                "\"{key}\" is not a valid index for objects of type \"{}\"",
+                type_name_for_obj(object)
+            )));
         }
-    } else if can_index_by_number(object) {
-        if index.is_number() {
-            Ok(())
-        } else {
-            Err(LuaError::external(format!(
-                "Objects of type \"{}\" can only be indexed by number, got \"{}\"",
-                type_name_for_obj(object),
-                type_name_for_obj(index)
-            )))
+        if index.is_number() && object_type.can_index_by_number() {
+            return Ok(ValidatedIndex::List);
         }
-    } else {
-        Err(LuaError::external(format!(
-            "Attempted indexing {} with {} (all possible cases should have been accounted for)",
+        let expected = if object_type.can_index_by_number() {
+            "string or number"
+        } else {
+            "string"
+        };
+        return Err(LuaError::external(format!(
+            "Objects of type \"{}\" can only be indexed by {expected}, got \"{}\"",
             type_name_for_obj(object),
             type_name_for_obj(index)
-        )))
+        )));
     }
+    if object_type.can_index_by_number() {
+        if index.is_number() {
+            return Ok(ValidatedIndex::List);
+        }
+        return Err(LuaError::external(format!(
+            "Objects of type \"{}\" can only be indexed by number, got \"{}\"",
+            type_name_for_obj(object),
+            type_name_for_obj(index)
+        )));
+    }
+    Err(LuaError::external(format!(
+        "Attempted indexing {} with {} (all possible cases should have been accounted for)",
+        type_name_for_obj(object),
+        type_name_for_obj(index)
+    )))
 }

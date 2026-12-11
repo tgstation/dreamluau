@@ -1,51 +1,58 @@
-use std::time::Duration;
-
-use mlua::{
-    prelude::{LuaError, LuaResult, LuaValue},
-    IntoLua, Lua,
-};
-
+use super::finalize_readonly;
 use crate::state::{
-    exec_limit::{get_execution_limit, get_execution_time},
+    exec_limit::{
+        get_execution_limit, get_execution_time, get_state_execution_limit,
+        get_tick_remaining_millis,
+    },
     threads::next_yield_index,
 };
+use mlua::{
+    prelude::{LuaError, LuaResult, LuaValue},
+    IntoLua, Lua, Table,
+};
 
-use super::LuaModule;
-
-/// Unit struct containing volatile fields related to script execution.
-///
-/// These would be global fields, but the `mutableGlobals` compiler option does not
-/// consider the field itself mutable - only its subfields.
-pub struct ExecModule;
-
-impl ExecModule {
-    fn exec_limit(lua: &'_ Lua) -> LuaResult<LuaValue<'_>> {
-        get_execution_limit()
-            .as_ref()
-            .map(Duration::as_millis)
-            .map(i32::try_from)
-            .transpose()
-            .map_err(LuaError::external)
-            .map(|opt| opt.map(LuaValue::Integer))
-            .and_then(|opt| opt.into_lua(lua))
-    }
-
-    fn exec_time(lua: &'_ Lua) -> LuaResult<LuaValue<'_>> {
-        get_execution_time()
-            .map(i32::try_from)
-            .transpose()
-            .map_err(LuaError::external)
-            .map(|opt| opt.map(LuaValue::Integer))
-            .and_then(|opt| opt.into_lua(lua))
-    }
+fn exec_limit(lua: &Lua) -> LuaResult<LuaValue> {
+    let Some(limit) = get_state_execution_limit(lua).or_else(get_execution_limit) else {
+        return Ok(LuaValue::Nil);
+    };
+    let millis = i32::try_from(limit.as_millis()).map_err(LuaError::external)?;
+    millis.into_lua(lua)
 }
 
-impl LuaModule for ExecModule {
-    fn create_metafield_items(&self) -> Option<super::MetafieldItems> {
-        Some(vec![
-            ("next_yield_index".into(), Box::new(next_yield_index)),
-            ("limit".into(), Box::new(Self::exec_limit)),
-            ("time".into(), Box::new(Self::exec_time)),
-        ])
-    }
+fn exec_time(lua: &Lua) -> LuaResult<LuaValue> {
+    let Some(elapsed) = get_execution_time() else {
+        return Ok(LuaValue::Nil);
+    };
+    let millis = i32::try_from(elapsed).map_err(LuaError::external)?;
+    millis.into_lua(lua)
+}
+
+fn exec_tick_remaining(lua: &Lua) -> LuaResult<LuaValue> {
+    let Some(remaining) = get_tick_remaining_millis() else {
+        return Ok(LuaValue::Nil);
+    };
+    let millis = i32::try_from(remaining).map_err(LuaError::external)?;
+    millis.into_lua(lua)
+}
+
+/// Volatile fields related to script execution.
+///
+/// Exposed under `_exec` because Luau's `mutableGlobals` compiler option only
+/// marks subfields of a table mutable, not standalone globals.
+pub fn register(lua: &Lua) -> LuaResult<Table> {
+    let table = lua.create_table()?;
+    let index = lua.create_function(|lua, (_, key): (Table, LuaValue)| {
+        let LuaValue::String(ref s) = key else {
+            return Ok(LuaValue::Nil);
+        };
+        match &*s.as_bytes() {
+            b"next_yield_index" => next_yield_index(lua),
+            b"limit" => exec_limit(lua),
+            b"time" => exec_time(lua),
+            b"tick_remaining" => exec_tick_remaining(lua),
+            _ => Ok(LuaValue::Nil),
+        }
+    })?;
+    finalize_readonly(lua, &table, Some(index))?;
+    Ok(table)
 }

@@ -8,7 +8,7 @@ use std::{
     ffi::CStr,
     fmt::Display,
     fs,
-    io::{Error, ErrorKind, Read, Result as IoResult, Write},
+    io::{Error, Read, Result as IoResult, Write},
     net::{Ipv4Addr, TcpStream},
     ops::DerefMut,
     path::{PathBuf, MAIN_SEPARATOR_STR},
@@ -91,7 +91,7 @@ fn send_topic<S: DerefMut<Target = TcpStream>>(
 ) -> IoResult<TopicResponse> {
     let len = topic.len() + 6;
     if len > u16::MAX as usize {
-        return Err(Error::new(ErrorKind::Other, "payload size too large"));
+        return Err(Error::other("payload size too large"));
     }
     stream.write_all(
         [0x00, 0x83]
@@ -134,7 +134,7 @@ fn send_topic<S: DerefMut<Target = TcpStream>>(
                     .map(TopicResponse::String)
             }
         }
-        n => Err(Error::other(format! {"unexpected response type {n}"})),
+        n => Err(Error::other(format!("unexpected response type {n}"))),
     }
 }
 
@@ -150,10 +150,8 @@ fn dreamdaemon() -> RwLockWriteGuard<'static, Child> {
                 dreamdaemon.kill();
             }
             #[cfg(debug_assertions)]
-            for logfile in glob("tests/dm/meowtonin*.log").unwrap() {
-                if let Ok(file) = logfile {
-                    fs::remove_file(file);
-                }
+            for file in glob("tests/dm/meowtonin*.log").unwrap().flatten() {
+                fs::remove_file(file);
             }
             fs::remove_file("tests/dm/tests.dmb");
             fs::remove_file("tests/dm/tests.int");
@@ -215,3 +213,55 @@ simple_test!(reading);
 simple_test!(writing);
 
 simple_test!(variants);
+
+simple_test!(clear_ref_userdata);
+
+simple_test!(refcount_borrowing);
+
+simple_test!(pointers);
+
+simple_test!(pseudo_lists);
+
+simple_test!(execution_limits);
+
+simple_test!(traceback);
+
+simple_test!(require_module);
+
+simple_test!(empty_call_path);
+
+simple_test!(double_kill_state);
+
+simple_test!(table_conversion_edge_cases);
+
+simple_test!(invalid_datum_indexing);
+
+simple_test!(mutable_exec_globals);
+
+simple_test!(isolated_hardening);
+
+simple_test!(memory_limits);
+
+simple_test!(isolated_conversion_caps);
+
+simple_test!(isolated_list_deep_copy);
+
+simple_test!(isolated_apis);
+
+simple_test!(limited_objects);
+
+simple_test!(dm_truthiness);
+
+simple_test!(preemptive_yielding);
+
+simple_test!(library_constants);
+
+simple_test!(incremental_gc_step);
+
+simple_test!(warn_wrapper);
+
+simple_test!(tick_deadline);
+
+simple_test!(optimization_level);
+
+simple_test!(state_stats);

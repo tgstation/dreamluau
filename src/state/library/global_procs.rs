@@ -1,32 +1,11 @@
-use std::collections::HashMap;
+use super::finalize_readonly;
+use crate::cache::procs::global_proccall_function;
+use mlua::{prelude::LuaResult, Lua, Table};
 
-use mlua::{
-    prelude::{LuaResult, LuaValue},
-    Function, IntoLua, Lua, MetaMethod, OwnedFunction, Table,
-};
-
-use crate::cache::global_proc::global_proccall_function;
-
-use super::LuaModule;
-
-/// Unit struct for functions wrapping global procs
-pub struct GlobalProcsModule;
-
-impl GlobalProcsModule {
-    fn index(lua: &Lua, (_, index): (Table, String)) -> LuaResult<OwnedFunction> {
-        global_proccall_function(lua, index)
-    }
-}
-
-impl LuaModule for GlobalProcsModule {
-    fn create_metamethods<'lua>(
-        &self,
-        lua: &'lua Lua,
-    ) -> LuaResult<HashMap<&'static str, LuaValue<'lua>>> {
-        let index = Function::wrap(Self::index).into_lua(lua)?;
-        Ok(HashMap::from([
-            (MetaMethod::Index.name(), index),
-            ("__metatable", LuaValue::Boolean(false)),
-        ]))
-    }
+pub fn register(lua: &Lua) -> LuaResult<Table> {
+    let table = lua.create_table()?;
+    let index =
+        lua.create_function(|lua, (_, proc): (Table, String)| global_proccall_function(lua, proc))?;
+    finalize_readonly(lua, &table, Some(index))?;
+    Ok(table)
 }

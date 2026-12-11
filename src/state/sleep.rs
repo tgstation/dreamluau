@@ -1,24 +1,24 @@
-use dreamluau_proc_macro::map_statics;
 use mlua::lua_State;
-use std::{cell::RefCell, os::raw::c_int};
+use std::{
+    os::raw::c_int,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 extern "C" {
     fn lua_yield(lua: *mut lua_State, n_results: c_int) -> c_int;
 }
 
-thread_local! {
-    static SLEEP_FLAG: RefCell<bool> = const { RefCell::new(false) }
-}
+static SLEEP_FLAG: AtomicBool = AtomicBool::new(false);
 
-#[map_statics(mut SLEEP_FLAG)]
 pub unsafe extern "C-unwind" fn sleep(lua: *mut lua_State) -> c_int {
-    *sleep_flag = true;
+    SLEEP_FLAG.store(true, Ordering::Relaxed);
     lua_yield(lua, 0)
 }
 
-#[map_statics(mut SLEEP_FLAG)]
+pub fn set_sleep_flag() {
+    SLEEP_FLAG.store(true, Ordering::Relaxed);
+}
+
 pub fn take_sleep_flag() -> bool {
-    let ret = *sleep_flag;
-    *sleep_flag = false;
-    ret
+    SLEEP_FLAG.swap(false, Ordering::Relaxed)
 }

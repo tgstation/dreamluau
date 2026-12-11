@@ -1,49 +1,33 @@
-use mlua::OwnedThread;
-
-#[derive(Clone)]
-pub struct NamedThread {
-    pub(crate) name: String,
-    pub(crate) thread: OwnedThread,
-}
-
-use std::collections::VecDeque;
-
+use super::{sleep::take_sleep_flag, util::entrypoint::remove_main_chunk};
 use meowtonin::{ByondResult, ByondValue, ToByond};
 use mlua::{
     prelude::{LuaError, LuaResult, LuaValue},
-    AppDataRef, AppDataRefMut, Lua,
+    Lua, Thread,
 };
+use std::{collections::VecDeque, os::raw::c_void};
 
-use super::{
-    sleep::take_sleep_flag,
-    util::entrypoint::{get_entrypoint, remove_main_chunk},
-};
+pub struct NamedThread {
+    pub(crate) name: String,
+    pub(crate) thread: Thread,
+    pub(crate) main_chunk: Option<*const c_void>,
+}
+
+impl Drop for NamedThread {
+    fn drop(&mut self) {
+        if let Some(ptr) = self.main_chunk {
+            remove_main_chunk(ptr);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Threads {
     pub yields: Vec<Option<NamedThread>>,
     pub sleeps: VecDeque<NamedThread>,
 }
 
-fn get_thread_storage(lua: &'_ Lua) -> AppDataRef<'_, Threads> {
-    lua.app_data_ref::<Threads>()
-        .or_else(|| {
-            lua.set_app_data::<Threads>(Threads::default());
-            lua.app_data_ref()
-        })
-        .unwrap()
-}
-
-fn get_thread_storage_mut(lua: &'_ Lua) -> AppDataRefMut<'_, Threads> {
-    lua.app_data_mut::<Threads>()
-        .or_else(|| {
-            lua.set_app_data::<Threads>(Threads::default());
-            lua.app_data_mut()
-        })
-        .unwrap()
-}
-
 pub fn push_yielded_thread(lua: &Lua, thread: NamedThread) -> LuaResult<Option<usize>> {
-    let mut storage = get_thread_storage_mut(lua);
+    let mut storage = lua.app_data_mut::<Threads>().unwrap();
     if take_sleep_flag() {
         storage.sleeps.push_back(thread);
         Ok(None)
@@ -56,8 +40,8 @@ pub fn push_yielded_thread(lua: &Lua, thread: NamedThread) -> LuaResult<Option<u
     }
 }
 
-pub fn next_yield_index(lua: &'_ Lua) -> LuaResult<LuaValue<'_>> {
-    let storage = get_thread_storage(lua);
+pub fn next_yield_index(lua: &Lua) -> LuaResult<LuaValue> {
+    let storage = lua.app_data_ref::<Threads>().unwrap();
     let yields = &storage.yields;
     yields
         .iter()
@@ -69,20 +53,16 @@ pub fn next_yield_index(lua: &'_ Lua) -> LuaResult<LuaValue<'_>> {
 }
 
 pub fn get_yielded_thread(lua: &Lua, index: usize) -> LuaResult<NamedThread> {
-    let mut storage = get_thread_storage_mut(lua);
-    let yields = &mut storage.yields;
-    if (0..yields.len()).contains(&index) {
-        let opt = &mut yields[index];
-        opt.take().ok_or_else(|| {
-            LuaError::external(format!("No yielded thread at index {index}").as_str())
-        })
-    } else {
-        Err(LuaError::external("Index out of bounds"))
-    }
+    let mut storage = lua.app_data_mut::<Threads>().unwrap();
+    let Some(slot) = storage.yields.get_mut(index) else {
+        return Err(LuaError::external("Index out of bounds"));
+    };
+    slot.take()
+        .ok_or_else(|| LuaError::external(format!("No yielded thread at index {index}")))
 }
 
 pub fn pop_front_sleeping_thread(lua: &Lua) -> LuaResult<NamedThread> {
-    let mut storage = get_thread_storage_mut(lua);
+    let mut storage = lua.app_data_mut::<Threads>().unwrap();
     storage
         .sleeps
         .pop_front()
@@ -90,24 +70,24 @@ pub fn pop_front_sleeping_thread(lua: &Lua) -> LuaResult<NamedThread> {
 }
 
 pub fn remove_sleeping_thread(lua: &Lua, index: usize) -> LuaResult<NamedThread> {
-    let mut storage = get_thread_storage_mut(lua);
+    let mut storage = lua.app_data_mut::<Threads>().unwrap();
     storage
         .sleeps
         .remove(index)
-        .ok_or_else(|| LuaError::external("Index out of bounds".to_string().as_str()))
+        .ok_or_else(|| LuaError::external("Index out of bounds"))
 }
 
 pub type ThreadList = Vec<(&'static str, Vec<Vec<(&'static str, ByondValue)>>)>;
 
 pub fn list_threads(lua: &Lua) -> ByondResult<ThreadList> {
-    let storage = get_thread_storage(lua);
+    let storage = lua.app_data_ref::<Threads>().unwrap();
     Ok(vec![
         (
             "yields",
             storage
                 .yields
                 .iter()
-                .map(|opt| opt.as_ref().map(|NamedThread { name, thread: _ }| name))
+                .map(|opt| opt.as_ref().map(|t| &t.name))
                 .enumerate()
                 .filter_map(|(i, opt)| {
                     opt.map(|name| {
@@ -124,7 +104,7 @@ pub fn list_threads(lua: &Lua) -> ByondResult<ThreadList> {
             storage
                 .sleeps
                 .iter()
-                .map(|NamedThread { name, thread: _ }| name)
+                .map(|t| &t.name)
                 .enumerate()
                 .map(|(i, name)| {
                     Ok(vec![
@@ -135,15 +115,4 @@ pub fn list_threads(lua: &Lua) -> ByondResult<ThreadList> {
                 .collect::<ByondResult<_>>()?,
         ),
     ])
-}
-
-pub fn nuke_main_chunks(lua: &Lua) {
-    let storage = get_thread_storage(lua);
-    storage
-        .sleeps
-        .iter()
-        .chain(storage.yields.iter().filter_map(|o| o.as_ref()))
-        .map(|thread| get_entrypoint(lua, &thread.thread))
-        .filter_map(Result::ok)
-        .for_each(|f| remove_main_chunk(&f));
 }

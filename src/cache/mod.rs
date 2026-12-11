@@ -1,3 +1,2 @@
-pub mod global_proc;
-pub mod object_proc;
+pub mod procs;
 pub mod userdata;
