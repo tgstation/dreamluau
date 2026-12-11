@@ -24,6 +24,7 @@
 - Added `is_true(value)` (DM truthiness, available in both normal and isolated states) and `warn(...)` wired to `DREAMLUAU_SET_WARN_WRAPPER`.
 - Added `dreamluau.d.luau` type definitions with doc comments for `luau-lsp`.
 - `DREAMLUAU_GET_TRACEBACK` now includes `[<source>:<line>]` on every stack frame with line info.
+- Added `DREAMLUAU_COMPILE`, which compiles Luau source to bytecode (returned as a base64 string), and `DREAMLUAU_LOAD_BYTECODE`, which runs it later without parsing or compiling again. Only pass `DREAMLUAU_LOAD_BYTECODE` strings returned by `DREAMLUAU_COMPILE` from the same dreamluau build.
 
 ### Changes
 

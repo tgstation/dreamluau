@@ -200,6 +200,10 @@ macro_rules! simple_test {
 
 simple_test!(hello_world);
 
+simple_test!(bytecode_roundtrip);
+
+simple_test!(compile_syntax_error);
+
 simple_test!(usr_pushing);
 
 simple_test!(calling);

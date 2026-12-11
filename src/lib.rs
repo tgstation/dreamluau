@@ -48,14 +48,14 @@ unsafe impl<T> Sync for MainThread<T> {}
 
 pub use state::{
     awaken, call_function, clear_execution_limit, clear_ref_userdata, clear_state_execution_limit,
-    clear_state_memory_limit, clear_tick_deadline, collect_garbage, define_api, define_constants,
-    define_object_api, get_all_stats, get_globals, get_state_memory_usage, get_state_stats,
-    get_traceback, is_isolated, kill_sleeping_thread, kill_state, kill_yielded_thread,
-    list_threads, load, load_api, load_constants, load_object_api, new_state, reset_state_stats,
-    resume, set_execution_limit_millis, set_execution_limit_secs, set_global,
-    set_state_execution_limit_millis, set_state_execution_limit_secs, set_state_memory_limit,
-    set_state_optimization_level, set_state_preemptive, set_tick_deadline_millis, set_usr,
-    step_garbage,
+    clear_state_memory_limit, clear_tick_deadline, collect_garbage, compile, define_api,
+    define_constants, define_object_api, get_all_stats, get_globals, get_state_memory_usage,
+    get_state_stats, get_traceback, is_isolated, kill_sleeping_thread, kill_state,
+    kill_yielded_thread, list_threads, load, load_api, load_bytecode, load_constants,
+    load_object_api, new_state, reset_state_stats, resume, set_execution_limit_millis,
+    set_execution_limit_secs, set_global, set_state_execution_limit_millis,
+    set_state_execution_limit_secs, set_state_memory_limit, set_state_optimization_level,
+    set_state_preemptive, set_tick_deadline_millis, set_usr, step_garbage,
 };
 
 pub use wrappers::{

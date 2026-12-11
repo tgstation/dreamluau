@@ -563,6 +563,25 @@ TEST(optimization_level,
 	var/result_o0 = DREAMLUAU_LOAD(state, "return 2 + 2");\
 	assert_result(result_o0, "finished", list(4)))
 
+TEST(bytecode_roundtrip,
+	var/bytecode = DREAMLUAU_COMPILE(state, "return 1 + 2, \"foo\"");\
+	ASSERT(istext(bytecode));\
+	var/result_1 = DREAMLUAU_LOAD_BYTECODE(state, bytecode);\
+	assert_result(result_1, "finished", list(3, "foo"));\
+	var/result_2 = DREAMLUAU_LOAD_BYTECODE(state, bytecode);\
+	assert_result(result_2, "finished", list(3, "foo")))
+
+/proc/try_compile_syntax_error(state)
+	try
+		DREAMLUAU_COMPILE(state, "return +")
+	catch(var/exception/e)
+		return "[e]"
+	return null
+
+TEST(compile_syntax_error,
+	var/error_message = try_compile_syntax_error(state);\
+	ASSERT(error_message))
+
 /proc/find_state_stats(list/all_stats, target_state)
 	for(var/list/entry in all_stats)
 		if(entry["state"] == target_state)
