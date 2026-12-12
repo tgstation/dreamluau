@@ -8,6 +8,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
+encodify = "1.0.3"
 meowtonin = "0.5"
 mlua = { version = "0.12.3", features = ["luau", "error-send"] }
 rustc-hash = "2"

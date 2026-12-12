@@ -27,7 +27,7 @@ pub unsafe extern "C-unwind" fn dm_traceback(lua: *mut lua_State) -> i32 {
 
     let mut buf: Vec<u8> = Vec::new();
     let mut ar: lua_Debug = mem::zeroed();
-    let what = c"nfs";
+    let what = c"nfsl";
     let mut level = 1;
     let mut add_newline = false;
     while lua_getinfo(lua1, level, what.as_ptr(), &mut ar) == 1 {
@@ -142,6 +142,18 @@ pub unsafe extern "C-unwind" fn dm_traceback(lua: *mut lua_State) -> i32 {
             arg += 1;
         }
         buf.push(b')');
+        if ar.currentline > 0 {
+            match fsrc {
+                Some(cstr) => {
+                    let src = cstr.to_string_lossy();
+                    let src = src.trim_start_matches(['=', '@']);
+                    let _ = write!(buf, " [{src}:{}]", ar.currentline);
+                }
+                None => {
+                    let _ = write!(buf, " [line {}]", ar.currentline);
+                }
+            }
+        }
         level += 1;
         add_newline = true;
     }

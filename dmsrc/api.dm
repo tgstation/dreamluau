@@ -84,6 +84,19 @@
 #define DREAMLUAU_COLLECT_GARBAGE(state) __DREAMLUAU_EXT(__dreamluau_collect_garbage, "byond:collect_garbage")(state)
 /* This comment bypasses grep checks */ var/static/__dreamluau_collect_garbage
 
+/// Compile Luau source to bytecode, returned as a base64 string, without running it.
+///
+/// Uses the state's compiler settings (optimization level, loaded constants), which end up
+/// baked into the bytecode, so load the result into a state set up the same way.
+///
+/// Arguments:
+/// * state - handle to the state
+/// * code - Luau source code to compile
+///
+/// Rust: `fn compile(state: usize, code: String) -> ByondResult<String>`
+#define DREAMLUAU_COMPILE(state, code) __DREAMLUAU_EXT(__dreamluau_compile, "byond:compile")(state, code)
+/* This comment bypasses grep checks */ var/static/__dreamluau_compile
+
 /// Define (or replace) a named reusable API template of functions and nested read-only tables.
 /// Pass null as `spec` to remove an existing template.
 ///
@@ -249,6 +262,22 @@
 /// Rust: `fn load_api(state: usize, name: String) -> ByondResult<()>`
 #define DREAMLUAU_LOAD_API(state, name) __DREAMLUAU_EXT(__dreamluau_load_api, "byond:load_api")(state, name)
 /* This comment bypasses grep checks */ var/static/__dreamluau_load_api
+
+/// Load and execute bytecode produced by `DREAMLUAU_COMPILE`, skipping the parse and compile.
+///
+/// Only pass strings returned by `DREAMLUAU_COMPILE` from the same dreamluau build. Luau does
+/// not verify bytecode, so altered or hand-made input can crash Dream Daemon.
+///
+/// Returns the same associative list as `DREAMLUAU_LOAD`.
+///
+/// Arguments:
+/// * state - handle to the state
+/// * bytecode - base64 string returned by `DREAMLUAU_COMPILE`
+/// * name - (optional) chunk name shown in debug info and tracebacks
+///
+/// Rust: `fn load_bytecode(state: usize, bytecode: String, name: Option<String>) -> ByondResult<ByondValue>`
+#define DREAMLUAU_LOAD_BYTECODE(state, bytecode, name...) __DREAMLUAU_EXT(__dreamluau_load_bytecode, "byond:load_bytecode")(state, bytecode, name)
+/* This comment bypasses grep checks */ var/static/__dreamluau_load_bytecode
 
 /// Attach a previously defined constant library to a state.
 ///

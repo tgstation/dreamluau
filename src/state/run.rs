@@ -15,7 +15,8 @@ use crate::value::{
 };
 use meowtonin::{ByondError, ByondResult, ByondValue, ToByond};
 use mlua::{
-    chunk::ChunkMode, prelude::LuaValue, thread::ThreadStatus, IntoLuaMulti, Lua, Variadic,
+    chunk::ChunkMode, prelude::LuaValue, thread::ThreadStatus, Function, IntoLuaMulti, Lua,
+    Variadic,
 };
 use std::time::Instant;
 
@@ -116,6 +117,21 @@ pub fn load(lua: &Lua, code: String, name: Option<String>) -> ByondResult<ByondV
         .set_mode(ChunkMode::Text)
         .into_function()
         .map_err(ByondError::boxed)?;
+    run_main_chunk(lua, func, name)
+}
+
+pub fn load_bytecode(lua: &Lua, bytecode: &[u8], name: Option<String>) -> ByondResult<ByondValue> {
+    let name = name.unwrap_or_else(|| "input".into());
+    let func = lua
+        .load(bytecode)
+        .set_name(&name)
+        .set_mode(ChunkMode::Binary)
+        .into_function()
+        .map_err(ByondError::boxed)?;
+    run_main_chunk(lua, func, name)
+}
+
+fn run_main_chunk(lua: &Lua, func: Function, name: String) -> ByondResult<ByondValue> {
     let main_chunk = func.to_pointer();
     let thread = lua.create_thread(func).map_err(ByondError::boxed)?;
     insert_main_chunk(main_chunk);

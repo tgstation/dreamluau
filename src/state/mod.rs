@@ -10,6 +10,7 @@ pub use api::{
     define_api, define_constants, define_object_api, load_api, load_constants, load_object_api,
     set_global,
 };
+use encodify::base64::STANDARD_NO_PAD;
 pub use exec_limit::{
     clear_execution_limit, clear_tick_deadline, set_execution_limit_millis,
     set_execution_limit_secs, set_tick_deadline_millis,
@@ -250,6 +251,46 @@ pub fn load(
 ) -> ByondResult<ByondValue> {
     let lua = get_state(state)?;
     run::load(lua.as_ref(), code, name)
+}
+
+/// Compile Luau source to bytecode, returned as a base64 string, without running it.
+///
+/// Uses the state's compiler settings (optimization level, loaded constants), which end up
+/// baked into the bytecode, so load the result into a state set up the same way.
+#[byond_fn(name = "DREAMLUAU_COMPILE")]
+pub fn compile(
+    /// handle to the state
+    state: usize,
+    /// Luau source code to compile
+    code: String,
+) -> ByondResult<String> {
+    let lua = get_state(state)?;
+    let compiler = lua.app_data_ref::<StateCompiler>().unwrap().0.clone();
+    let bytecode = compiler.compile(code).map_err(ByondError::boxed)?;
+    Ok(STANDARD_NO_PAD.encode(bytecode))
+}
+
+/// Load and execute bytecode produced by `DREAMLUAU_COMPILE`, skipping the parse and compile.
+///
+/// Only pass strings returned by `DREAMLUAU_COMPILE` from the same dreamluau build. Luau does
+/// not verify bytecode, so altered or hand-made input can crash Dream Daemon.
+///
+/// Returns the same associative list as `DREAMLUAU_LOAD`.
+#[byond_fn(name = "DREAMLUAU_LOAD_BYTECODE")]
+pub fn load_bytecode(
+    /// handle to the state
+    state: usize,
+    /// base64 string returned by `DREAMLUAU_COMPILE`
+    bytecode: String,
+    /// chunk name shown in debug info and tracebacks
+    name: Option<String>,
+) -> ByondResult<ByondValue> {
+    let lua = get_state(state)?;
+    let mut buffer = bytecode.into_bytes();
+    let bytecode = STANDARD_NO_PAD
+        .decode_in_place(&mut buffer)
+        .map_err(ByondError::boxed)?;
+    run::load_bytecode(lua.as_ref(), bytecode, name)
 }
 
 /// Awaken the thread at the front of the state's sleeping thread queue.
