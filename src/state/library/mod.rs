@@ -7,6 +7,7 @@ mod global_procs;
 mod list;
 mod package;
 mod pointer;
+mod table_hash;
 
 pub use global::register_globals;
 

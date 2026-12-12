@@ -1,4 +1,33 @@
 #Changelog
+## [0.3.1]
+
+### Additions
+
+- Added `table_hash(t)` for order-independent change detection on nested Luau tables. It returns a 16-digit hexadecimal fingerprint and checks up to 4,096 entries per call.
+- Added `DREAMLUAU_SET_STATE_MUTABLE_GLOBALS(state, globals)` to keep field reads like `memory.x` current when a host updates a table in place. Set it on the state that compiles the script, even if another state runs the bytecode.
+- Added step budgets to limit a run by the number of Luau interrupt checks. Optimizations can skip checks at calls and loops. Time limits still apply alongside the budget.
+  - `DREAMLUAU_SET_STEP_BUDGET(steps)` / `DREAMLUAU_CLEAR_STEP_BUDGET()` set a global default. `DREAMLUAU_SET_STATE_STEP_BUDGET(state, steps)` / `DREAMLUAU_CLEAR_STATE_STEP_BUDGET(state)` override it per state. Budgets must be at least 1.
+  - Running out errors with `step budget reached`, or pauses the thread as `"sleep"` on states with preemptive yielding. `DREAMLUAU_AWAKEN` gives a fresh budget.
+- Run results now include `"steps"`, and `DREAMLUAU_GET_STATE_STATS` includes `"total_steps"` and `"max_steps"`.
+- Added `_exec.step_budget` and `_exec.steps_used` in Luau.
+- Added `DREAMLUAU_TRY_COMPILE(state, code)`, which returns `list("status" = "ok", "bytecode" = ...)` or `list("status" = "error", "line" = ..., "message" = ...)` instead of throwing on a compile error. Luau only reports the first error and no column. `DREAMLUAU_COMPILE` still throws, unchanged.
+- Added `DREAMLUAU_SET_STATE_FORBID_YIELD(state, forbid)` for callers that need an answer right away. While set, `sleep()` and any `coroutine.yield` that would pause the host raise a Luau error. `coroutine.isyieldable()` returns false on the host thread. Script-created coroutines can still yield to their caller. Previously parked threads stay queued. The setting cannot be combined with preemptive yielding or changed during a run. Limit errors on these states omit the advice to call `sleep` or `coroutine.yield`.
+
+### Changes
+
+- Loading source now counts compilation time toward the execution limit and reported elapsed time. A large script under a tight limit can fail before its first instruction, or pause on a state with preemptive yielding enabled. Precompile scripts when compilation should happen outside the execution budget.
+- Preemption now pauses only the thread DM started. Previously, hitting a time limit inside a script-created coroutine could make `coroutine.resume` report success with no values. The child now gets a grace period to return. If it runs out, `coroutine.resume` returns false and the error.
+- If you match execution errors by text, `cannot yield across C-call or metamethod boundary` is now `cannot yield across a coroutine, C-call or metamethod boundary`.
+
+### Fixes
+
+- If a queued thread finished, failed, or was closed from Luau, `DREAMLUAU_AWAKEN` and `DREAMLUAU_RESUME` now return `"error"` even when the deadline has expired. Previously, preemption could cause a panic or a false `"finished"` result.
+- `DREAMLUAU_AWAKEN` now checks the deadline before running a sleeping script. Previously, even a script paused before its first line could change globals when awakened on an already expired tick.
+- `DREAMLUAU_CALL_FUNCTION` and `DREAMLUAU_RESUME` now check time and step limits before entering Luau. Previously, a script could change state before its first interrupt, and a native function could finish without a check. With preemption enabled, pending arguments are saved for `DREAMLUAU_AWAKEN`.
+- Fixed an issue where Luau callbacks invoked while loading a script could run outside the execution timer. These callbacks now also count toward the new step budget.
+- Fixed `loadstring` and `package.loaders[1]` returning a function after a field lookup hit a time or step limit and exhausted any preemption grace period.
+- A child coroutine calling `sleep()` or a failed sleep inside a callback could send the host's next `coroutine.yield()` to the sleep queue. DM now gets the expected yield index and can pass values back with `DREAMLUAU_RESUME`.
+- A Rust callback panic could leave the execution timer running and expose the previous caller and traceback to later scripts. Dreamluau now restores the run state when a callback panics.
 
 ## [0.3.0]
 

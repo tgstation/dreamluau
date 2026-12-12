@@ -12,11 +12,12 @@ pub use api::{
 };
 use encodify::base64::STANDARD_NO_PAD;
 pub use exec_limit::{
-    clear_execution_limit, clear_tick_deadline, set_execution_limit_millis,
-    set_execution_limit_secs, set_tick_deadline_millis,
+    clear_execution_limit, clear_step_budget, clear_tick_deadline, set_execution_limit_millis,
+    set_execution_limit_secs, set_step_budget, set_tick_deadline_millis,
 };
 use exec_limit::{
-    limiting_interrupt, set_state_execution_limit, set_state_preemptive_yielding, StateExecLimit,
+    limiting_interrupt, set_state_execution_limit, set_state_preemptive_yielding,
+    store_state_forbid_yield, store_state_step_budget, validate_step_budget, StateExecLimit,
 };
 use meowtonin::{byond_fn, ByondError, ByondResult, ByondValue, ToByond};
 use mlua::{chunk::Compiler, Lua};
@@ -52,6 +53,8 @@ pub struct StateStats {
     pub peak_memory_bytes: usize,
     pub total_exec_ms: f64,
     pub max_exec_ms: f64,
+    pub total_steps: u64,
+    pub max_steps: u64,
     pub run_count: usize,
     pub sleep_count: usize,
     pub yield_count: usize,
@@ -66,12 +69,17 @@ pub(crate) enum RunOutcome {
     Error,
 }
 
-pub(crate) fn record_run_stats(lua: &Lua, elapsed_ms: f64, outcome: RunOutcome) {
+pub(crate) fn record_run_stats(lua: &Lua, elapsed_ms: f64, steps: u64, outcome: RunOutcome) {
     let used = lua.used_memory();
     let mut stats = lua.app_data_mut::<StateStats>().unwrap();
     stats.peak_memory_bytes = stats.peak_memory_bytes.max(used);
     stats.total_exec_ms += elapsed_ms;
     stats.max_exec_ms = stats.max_exec_ms.max(elapsed_ms);
+    // A nested run's steps are already in the outer run's counter.
+    if exec_limit::get_steps_used(lua).is_none() {
+        stats.total_steps = stats.total_steps.saturating_add(steps);
+    }
+    stats.max_steps = stats.max_steps.max(steps);
     stats.run_count = stats.run_count.saturating_add(1);
     match outcome {
         RunOutcome::Finished => {}
@@ -89,6 +97,8 @@ fn state_stats_to_byond(lua: &Lua) -> ByondResult<ByondValue> {
         peak_memory_bytes,
         total_exec_ms,
         max_exec_ms,
+        total_steps,
+        max_steps,
         run_count,
         sleep_count,
         yield_count,
@@ -101,6 +111,9 @@ fn state_stats_to_byond(lua: &Lua) -> ByondResult<ByondValue> {
             stats.peak_memory_bytes,
             stats.total_exec_ms as f32,
             stats.max_exec_ms as f32,
+            // f32 on purpose: u64::to_byond refuses anything past 2^24
+            stats.total_steps as f32,
+            stats.max_steps as f32,
             stats.run_count,
             stats.sleep_count,
             stats.yield_count,
@@ -122,6 +135,8 @@ fn state_stats_to_byond(lua: &Lua) -> ByondResult<ByondValue> {
         ("memory_limit", memory_limit.to_byond()?),
         ("total_exec_ms", total_exec_ms.to_byond()?),
         ("max_exec_ms", max_exec_ms.to_byond()?),
+        ("total_steps", total_steps.to_byond()?),
+        ("max_steps", max_steps.to_byond()?),
         ("run_count", run_count.to_byond()?),
         ("sleep_count", sleep_count.to_byond()?),
         ("yield_count", yield_count.to_byond()?),
@@ -134,6 +149,24 @@ fn state_stats_to_byond(lua: &Lua) -> ByondResult<ByondValue> {
 
 pub fn state_config(lua: &Lua) -> StateConfig {
     *lua.app_data_ref::<StateConfig>().unwrap()
+}
+
+fn default_mutable_globals(isolated: bool) -> &'static [&'static str] {
+    if isolated {
+        &["_exec"]
+    } else {
+        &["dm", "_exec", "package"]
+    }
+}
+
+fn update_compiler(lua: &Lua, update: impl FnOnce(Compiler) -> Compiler) {
+    let updated = {
+        let mut state = lua.app_data_mut::<StateCompiler>().unwrap();
+        let compiler = update(state.0.clone());
+        state.0 = compiler.clone();
+        compiler
+    };
+    lua.set_compiler(updated);
 }
 
 pub static STATES: MainThread<RefCell<Vec<Option<Rc<Lua>>>>> =
@@ -179,11 +212,8 @@ pub fn new_state(
         .and_then(|()| prepare_registry_functions(&lua))
         .and_then(|()| lua.sandbox(true))
         .map_err(ByondError::boxed)?;
-    let compiler = if isolated {
-        Compiler::new().set_mutable_globals(["_exec"])
-    } else {
-        Compiler::new().set_mutable_globals(["dm", "_exec", "package"])
-    };
+    let compiler =
+        Compiler::new().set_mutable_globals(default_mutable_globals(isolated).iter().copied());
     lua.set_app_data(StateCompiler(compiler.clone()));
     lua.set_compiler(compiler);
     if isolated {
@@ -199,6 +229,8 @@ pub fn new_state(
         peak_memory_bytes: lua.used_memory(),
         total_exec_ms: 0.0,
         max_exec_ms: 0.0,
+        total_steps: 0,
+        max_steps: 0,
         run_count: 0,
         sleep_count: 0,
         yield_count: 0,
@@ -237,8 +269,13 @@ pub fn is_isolated(
 
 /// Load and execute a Luau script in the state.
 ///
+/// Compilation and loading count toward the time limit and `"elapsed_ms"`.
+/// Field lookups during loading can run Luau callbacks, which also count toward the step budget.
+/// A preemptive state can return `"sleep"` before the first line runs.
+/// Syntax errors still raise a DM runtime error and do not count as runs.
+///
 /// Returns an associative list with `"status"` (`"finished"`, `"sleep"`, `"yield"`,
-/// or `"error"`), `"name"`, `"elapsed_ms"`, and status-specific fields (`"return_values"`,
+/// or `"error"`), `"name"`, `"elapsed_ms"`, `"steps"`, and status-specific fields (`"return_values"`,
 /// `"variants"`, `"index"`, or `"message"`).
 #[byond_fn(name = "DREAMLUAU_LOAD")]
 pub fn load(
@@ -255,7 +292,7 @@ pub fn load(
 
 /// Compile Luau source to bytecode, returned as a base64 string, without running it.
 ///
-/// Uses the state's compiler settings (optimization level, loaded constants), which end up
+/// Uses the state's compiler settings (optimization level, mutable globals, loaded constants), which end up
 /// baked into the bytecode, so load the result into a state set up the same way.
 #[byond_fn(name = "DREAMLUAU_COMPILE")]
 pub fn compile(
@@ -270,11 +307,52 @@ pub fn compile(
     Ok(STANDARD_NO_PAD.encode(bytecode))
 }
 
-/// Load and execute bytecode produced by `DREAMLUAU_COMPILE`, skipping the parse and compile.
+/// Like `DREAMLUAU_COMPILE`, but a compile error comes back as a list instead of a runtime error.
 ///
-/// Only pass strings returned by `DREAMLUAU_COMPILE` from the same dreamluau build. Luau does
+/// Returns `list("status" = "ok", "bytecode" = <base64 string>)` on success, or
+/// `list("status" = "error", "line" = <number>, "message" = <text>)` on a compile error.
+/// Luau only reports the first error and gives no column, so there is no `"column"` key.
+#[byond_fn(name = "DREAMLUAU_TRY_COMPILE")]
+pub fn try_compile(
+    /// handle to the state
+    state: usize,
+    /// Luau source code to compile
+    code: String,
+) -> ByondResult<ByondValue> {
+    let lua = get_state(state)?;
+    let compiler = lua.app_data_ref::<StateCompiler>().unwrap().0.clone();
+    match compiler.compile(code) {
+        Ok(bytecode) => vec![
+            ("status", "ok".to_byond()?),
+            ("bytecode", STANDARD_NO_PAD.encode(bytecode).to_byond()?),
+        ]
+        .to_byond(),
+        Err(mlua::Error::SyntaxError { message, .. }) => {
+            let mut fields = vec![("status", "error".to_byond()?)];
+            // mlua gives us "LINE: text"; keep the whole thing as the message if that ever changes
+            let split = message.split_once(": ").and_then(|(line, text)| {
+                line.parse::<u32>().ok().map(|line| (line, text.to_owned()))
+            });
+            match split {
+                Some((line, text)) => {
+                    fields.push(("line", line.to_byond()?));
+                    fields.push(("message", text.to_byond()?));
+                }
+                None => fields.push(("message", message.to_byond()?)),
+            }
+            fields.to_byond()
+        }
+        Err(error) => Err(ByondError::boxed(error)),
+    }
+}
+
+/// Load and execute bytecode produced by `DREAMLUAU_COMPILE` or `DREAMLUAU_TRY_COMPILE`, skipping
+/// the parse and compile.
+///
+/// Only pass strings returned by those two from the same dreamluau build. Luau does
 /// not verify bytecode, so altered or hand-made input can crash Dream Daemon.
 ///
+/// Loading and any callbacks it invokes share the script's time and step limits.
 /// Returns the same associative list as `DREAMLUAU_LOAD`.
 #[byond_fn(name = "DREAMLUAU_LOAD_BYTECODE")]
 pub fn load_bytecode(
@@ -496,12 +574,44 @@ pub fn clear_state_execution_limit(
     Ok(())
 }
 
+/// Override the global step budget for this state. Each Luau interrupt check costs one step.
+///
+/// With preemptive yielding enabled, the host thread pauses as `"sleep"` at a yieldable
+/// point once over budget. `DREAMLUAU_AWAKEN` gives it a fresh budget. Time limits still apply.
+#[byond_fn(name = "DREAMLUAU_SET_STATE_STEP_BUDGET")]
+pub fn set_state_step_budget(
+    /// handle to the state
+    state: usize,
+    /// maximum steps per run (at least 1)
+    steps: u32,
+) -> ByondResult<()> {
+    let steps = validate_step_budget(steps)?;
+    let lua = get_state(state)?;
+    store_state_step_budget(&lua, Some(steps));
+    Ok(())
+}
+
+/// Clear a state's step budget override, falling back to the global step budget.
+#[byond_fn(name = "DREAMLUAU_CLEAR_STATE_STEP_BUDGET")]
+pub fn clear_state_step_budget(
+    /// handle to the state
+    state: usize,
+) -> ByondResult<()> {
+    let lua = get_state(state)?;
+    store_state_step_budget(&lua, None);
+    Ok(())
+}
+
 /// Enable or disable preemptive yielding when a state hits its execution limit.
 ///
 /// When enabled, hitting the execution limit pauses the thread and queues it as a sleeping
 /// thread (`"status" = "sleep"`) to be resumed with `DREAMLUAU_AWAKEN` on a later tick,
-/// instead of terminating with an error. Non-yieldable C-call/metamethod frames still abort
-/// with an error after a short grace window so Dream Daemon cannot hang.
+/// instead of terminating with an error. Script-created coroutines and non-yieldable callbacks
+/// get a short grace period to return before raising an error.
+/// If loading finishes over budget within that grace period, the thread sleeps before
+/// the first line. Awakening it continues without loading the script again.
+///
+/// Errors when enabling it on a state that forbids yields (`DREAMLUAU_SET_STATE_FORBID_YIELD`).
 #[byond_fn(name = "DREAMLUAU_SET_STATE_PREEMPTIVE")]
 pub fn set_state_preemptive(
     /// handle to the state
@@ -510,8 +620,28 @@ pub fn set_state_preemptive(
     enabled: bool,
 ) -> ByondResult<()> {
     let lua = get_state(state)?;
-    set_state_preemptive_yielding(&lua, enabled);
-    Ok(())
+    set_state_preemptive_yielding(&lua, enabled)
+}
+
+/// Forbid a state from ever parking a thread, for callers that need the result right away.
+///
+/// While set, `sleep()` and any `coroutine.yield` that would return control to DM raise a
+/// Luau error instead. No new threads are parked. Previously parked threads stay in their
+/// queues and follow this rule when resumed. `coroutine.isyieldable()` returns false on the
+/// host thread. Script-created coroutines can still yield to the script. Scripts can catch
+/// these errors with `pcall`, so a run may still finish normally.
+///
+/// Cannot be enabled while preemptive yielding is on (preemption parks threads), and cannot
+/// be changed while the state is running.
+#[byond_fn(name = "DREAMLUAU_SET_STATE_FORBID_YIELD")]
+pub fn set_state_forbid_yield(
+    /// handle to the state
+    state: usize,
+    /// if truthy, sleeping and yielding to DM raise errors
+    forbid: bool,
+) -> ByondResult<()> {
+    let lua = get_state(state)?;
+    store_state_forbid_yield(&lua, forbid)
 }
 
 /// Set a state's memory limit in bytes. Pass 0 to remove the limit.
@@ -554,7 +684,7 @@ pub fn get_state_memory_usage(
 ///
 /// Returns an associative list with `"state"`, `"isolated"`, `"memory_bytes"`,
 /// `"peak_memory_bytes"`, `"memory_limit"`, `"total_exec_ms"`, `"max_exec_ms"`,
-/// `"run_count"`, `"sleep_count"`, `"yield_count"`, `"error_count"`,
+/// `"total_steps"`, `"max_steps"`, `"run_count"`, `"sleep_count"`, `"yield_count"`, `"error_count"`,
 /// `"sleeping_threads"`, and `"yielded_threads"`.
 #[byond_fn(name = "DREAMLUAU_GET_STATE_STATS")]
 pub fn get_state_stats(
@@ -589,6 +719,8 @@ pub fn reset_state_stats(
     stats.peak_memory_bytes = used;
     stats.total_exec_ms = 0.0;
     stats.max_exec_ms = 0.0;
+    stats.total_steps = 0;
+    stats.max_steps = 0;
     stats.run_count = 0;
     stats.sleep_count = 0;
     stats.yield_count = 0;
@@ -614,12 +746,25 @@ pub fn set_state_optimization_level(
         )));
     }
     let lua = get_state(state)?;
-    let updated = {
-        let mut compiler_state = lua.app_data_mut::<StateCompiler>().unwrap();
-        let compiler = compiler_state.0.clone().set_optimization_level(level);
-        compiler_state.0 = compiler.clone();
-        compiler
-    };
-    lua.set_compiler(updated);
+    update_compiler(&lua, |compiler| compiler.set_optimization_level(level));
+    Ok(())
+}
+
+/// Replace the host's mutable global names for future compilations in this state.
+/// Pass `list()` to restore the built-in defaults.
+/// Set this before `DREAMLUAU_COMPILE`, even when another state will load the bytecode.
+/// This keeps field reads like `memory.x` live, but the table itself can still be cached.
+#[byond_fn(name = "DREAMLUAU_SET_STATE_MUTABLE_GLOBALS")]
+pub fn set_state_mutable_globals(
+    /// handle to the compiler state
+    state: usize,
+    /// list of global names, e.g. list("memory", "server_memory")
+    globals: Vec<String>,
+) -> ByondResult<()> {
+    let lua = get_state(state)?;
+    let defaults = default_mutable_globals(state_config(&lua).isolated);
+    update_compiler(&lua, |compiler| {
+        compiler.set_mutable_globals(defaults.iter().copied().map(String::from).chain(globals))
+    });
     Ok(())
 }
