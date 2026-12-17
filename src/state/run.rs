@@ -1,7 +1,10 @@
 use super::{
-    exec_limit::{decrement_call_depth, increment_call_depth},
+    exec_limit::{
+        check_load_limits, check_resume_limits, decrement_call_depth, forbids_yield,
+        get_steps_used, increment_call_depth,
+    },
     record_run_stats,
-    sleep::take_sleep_flag,
+    sleep::{host_is_sleeping, replace_host_thread, HostThread},
     threads::{get_yielded_thread, pop_front_sleeping_thread, push_yielded_thread, NamedThread},
     usr::{pop_usr, push_usr},
     util::{
@@ -15,10 +18,12 @@ use crate::value::{
 };
 use meowtonin::{ByondError, ByondResult, ByondValue, ToByond};
 use mlua::{
-    chunk::ChunkMode, prelude::LuaValue, thread::ThreadStatus, Function, IntoLuaMulti, Lua,
-    Variadic,
+    chunk::ChunkMode,
+    prelude::{LuaError, LuaResult, LuaValue},
+    thread::ThreadStatus,
+    IntoLuaMulti, Lua, MultiValue, Variadic,
 };
-use std::time::Instant;
+use std::{mem, time::Instant};
 
 pub fn process_return_values(
     lua: &Lua,
@@ -35,35 +40,108 @@ pub fn process_return_values(
     ])
 }
 
-pub fn run_thread<A: IntoLuaMulti>(
-    lua: &Lua,
+// mlua can resume a Rust callback panic here. DM can catch it and run another script.
+struct RunGuard<'a> {
+    lua: &'a Lua,
+    start: Instant,
+    steps_before: u64,
+    previous_host: HostThread,
+}
+
+impl<'a> RunGuard<'a> {
+    fn enter(lua: &'a Lua) -> Self {
+        // An import callback must never park a surrounding run's host thread.
+        let previous_host = replace_host_thread(HostThread {
+            thread: std::ptr::null_mut(),
+            forbid_yield: forbids_yield(lua),
+            sleeping: false,
+        });
+        push_usr();
+        let start = Instant::now();
+        increment_call_depth(lua, start);
+        Self {
+            lua,
+            start,
+            steps_before: get_steps_used(lua).unwrap_or(0),
+            previous_host,
+        }
+    }
+
+    fn resume_with_args(
+        self,
+        mut thread: NamedThread,
+        args: Vec<Value>,
+    ) -> ByondResult<ByondValue> {
+        // Copy isolated lists now and keep object refs in the userdata cache while asleep.
+        thread.pending_args = match Variadic::from(args).into_lua_multi(self.lua) {
+            Ok(args) => args,
+            Err(error) => return finish_run(self, thread, Err(error), false),
+        };
+        self.resume(thread)
+    }
+
+    fn resume(self, mut thread: NamedThread) -> ByondResult<ByondValue> {
+        match check_resume_limits(self.lua) {
+            Ok(false) => {}
+            // Luau can resume or close a thread while DM still has it queued.
+            Ok(true) if !thread.thread.is_resumable() => {
+                return finish_run(self, thread, Err(LuaError::CoroutineUnresumable), false);
+            }
+            Ok(true) => return finish_run(self, thread, Ok(Variadic::new()), true),
+            Err(error) => return finish_run(self, thread, Err(error), false),
+        }
+
+        struct TracebackGuard;
+
+        impl Drop for TracebackGuard {
+            fn drop(&mut self) {
+                pop_traceback_func();
+            }
+        }
+
+        push_traceback_func(self.lua, &thread.thread).map_err(ByondError::boxed)?;
+        let traceback = TracebackGuard;
+        replace_host_thread(HostThread {
+            thread: thread.thread.state(),
+            forbid_yield: forbids_yield(self.lua),
+            sleeping: false,
+        });
+        let args = mem::take(&mut thread.pending_args);
+        let result = thread.thread.resume::<Variadic<LuaValue>>(args);
+        drop(traceback);
+        finish_run(self, thread, result, host_is_sleeping())
+    }
+}
+
+impl Drop for RunGuard<'_> {
+    fn drop(&mut self) {
+        replace_host_thread(self.previous_host);
+        decrement_call_depth(self.lua);
+        pop_usr();
+    }
+}
+
+fn finish_run(
+    guard: RunGuard<'_>,
     thread: NamedThread,
-    args: A,
+    result: LuaResult<Variadic<LuaValue>>,
+    sleeping: bool,
 ) -> ByondResult<ByondValue> {
-    let name = thread.name.clone();
-    push_traceback_func(lua, &thread.thread).map_err(ByondError::boxed)?;
-    push_usr();
-    take_sleep_flag();
-    increment_call_depth();
-    let call_start = Instant::now();
-    let result = thread.thread.resume::<Variadic<LuaValue>>(args);
-    let elapsed_ms_f64 = call_start.elapsed().as_secs_f64() * 1000.0;
+    let lua = guard.lua;
+    let elapsed_ms_f64 = guard.start.elapsed().as_secs_f64() * 1000.0;
     let elapsed_ms = elapsed_ms_f64 as f32;
-    decrement_call_depth();
-    pop_usr();
-    pop_traceback_func();
+    let steps = get_steps_used(lua).unwrap_or(0) - guard.steps_before;
+    drop(guard);
+    let name = thread.name.clone();
     let (outcome, mut output) = match result {
         Ok(return_values) => {
             let (outcome, header) = match thread.thread.status() {
-                ThreadStatus::Finished => {
-                    take_sleep_flag();
-                    (
-                        RunOutcome::Finished,
-                        vec![("status", ByondValue::new_string("finished"))],
-                    )
-                }
+                ThreadStatus::Finished => (
+                    RunOutcome::Finished,
+                    vec![("status", ByondValue::new_string("finished"))],
+                ),
                 ThreadStatus::Resumable => {
-                    match push_yielded_thread(lua, thread).map_err(ByondError::boxed)? {
+                    match push_yielded_thread(lua, thread, sleeping).map_err(ByondError::boxed)? {
                         Some(index) => (
                             RunOutcome::Yield,
                             vec![
@@ -92,68 +170,67 @@ pub fn run_thread<A: IntoLuaMulti>(
                     .collect(),
             )
         }
-        Err(e) => {
-            take_sleep_flag();
-            (
-                RunOutcome::Error,
-                vec![
-                    ("status", ByondValue::new_string("error")),
-                    ("message", ByondValue::new_string_owned(e.to_string())),
-                ],
-            )
-        }
+        Err(e) => (
+            RunOutcome::Error,
+            vec![
+                ("status", ByondValue::new_string("error")),
+                ("message", ByondValue::new_string_owned(e.to_string())),
+            ],
+        ),
     };
-    record_run_stats(lua, elapsed_ms_f64, outcome);
+    record_run_stats(lua, elapsed_ms_f64, steps, outcome);
     output.push(("name", ByondValue::new_string_owned(name)));
     output.push(("elapsed_ms", elapsed_ms.to_byond()?));
+    // f32 on purpose: u64::to_byond refuses anything past 2^24
+    output.push(("steps", (steps as f32).to_byond()?));
     output.to_byond()
 }
 
 pub fn load(lua: &Lua, code: String, name: Option<String>) -> ByondResult<ByondValue> {
-    let name = name.unwrap_or_else(|| "input".into());
-    let func = lua
-        .load(code)
-        .set_name(&name)
-        .set_mode(ChunkMode::Text)
-        .into_function()
-        .map_err(ByondError::boxed)?;
-    run_main_chunk(lua, func, name)
+    run_main_chunk(lua, code.as_bytes(), ChunkMode::Text, name)
 }
 
 pub fn load_bytecode(lua: &Lua, bytecode: &[u8], name: Option<String>) -> ByondResult<ByondValue> {
-    let name = name.unwrap_or_else(|| "input".into());
-    let func = lua
-        .load(bytecode)
-        .set_name(&name)
-        .set_mode(ChunkMode::Binary)
-        .into_function()
-        .map_err(ByondError::boxed)?;
-    run_main_chunk(lua, func, name)
+    run_main_chunk(lua, bytecode, ChunkMode::Binary, name)
 }
 
-fn run_main_chunk(lua: &Lua, func: Function, name: String) -> ByondResult<ByondValue> {
+fn run_main_chunk(
+    lua: &Lua,
+    code: &[u8],
+    mode: ChunkMode,
+    name: Option<String>,
+) -> ByondResult<ByondValue> {
+    let name = name.unwrap_or_else(|| "input".into());
+    let guard = RunGuard::enter(lua);
+    let func = lua
+        .load(code)
+        .set_name(&name)
+        .set_mode(mode)
+        .into_function()
+        .map_err(ByondError::boxed)?;
     let main_chunk = func.to_pointer();
     let thread = lua.create_thread(func).map_err(ByondError::boxed)?;
     insert_main_chunk(main_chunk);
-    run_thread(
-        lua,
-        NamedThread {
-            name,
-            thread,
-            main_chunk: Some(main_chunk),
-        },
-        (),
-    )
+    let thread = NamedThread {
+        name,
+        thread,
+        main_chunk: Some(main_chunk),
+        pending_args: MultiValue::new(),
+    };
+    if let Err(error) = check_load_limits(lua) {
+        return finish_run(guard, thread, Err(error), false);
+    }
+    guard.resume(thread)
 }
 
 pub fn awaken(lua: &Lua) -> ByondResult<ByondValue> {
     let thread = pop_front_sleeping_thread(lua).map_err(ByondError::boxed)?;
-    run_thread(lua, thread, ())
+    RunGuard::enter(lua).resume(thread)
 }
 
 pub fn resume(lua: &Lua, index: usize, args: Vec<Value>) -> ByondResult<ByondValue> {
     let thread = get_yielded_thread(lua, index).map_err(ByondError::boxed)?;
-    run_thread(lua, thread, Variadic::from_iter(args))
+    RunGuard::enter(lua).resume_with_args(thread, args)
 }
 
 pub fn call(lua: &Lua, path: Vec<Value>, args: Vec<Value>) -> ByondResult<ByondValue> {
@@ -195,13 +272,47 @@ pub fn call(lua: &Lua, path: Vec<Value>, args: Vec<Value>) -> ByondResult<ByondV
         .name
         .unwrap_or_else(|| format!("Function: {:p}", func.to_pointer()));
     let thread = lua.create_thread(func).map_err(ByondError::boxed)?;
-    run_thread(
-        lua,
+    RunGuard::enter(lua).resume_with_args(
         NamedThread {
             name,
             thread,
             main_chunk: None,
+            pending_args: MultiValue::new(),
         },
-        Variadic::from_iter(args),
+        args,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load;
+    use crate::state::{
+        exec_limit::{
+            get_execution_time, get_steps_used, store_state_forbid_yield, StateExecLimit,
+        },
+        util::prepare_registry_functions,
+    };
+    use mlua::{prelude::LuaResult, Lua};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    #[test]
+    fn callback_panic_ends_run() {
+        let lua = Lua::new();
+        lua.set_app_data(StateExecLimit::default());
+        prepare_registry_functions(&lua).unwrap();
+        let callback = lua
+            .create_function(|_, ()| -> LuaResult<()> { panic!("callback failed") })
+            .unwrap();
+        lua.globals().raw_set("callback", callback).unwrap();
+        store_state_forbid_yield(&lua, true).unwrap();
+
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            let _ = load(&lua, "callback()".into(), None);
+        }))
+        .unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"callback failed"));
+        assert_eq!(get_steps_used(&lua), None);
+        store_state_forbid_yield(&lua, false).unwrap();
+        assert_eq!(get_execution_time(), None);
+    }
 }

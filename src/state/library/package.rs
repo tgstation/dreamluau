@@ -1,4 +1,5 @@
 use super::finalize_readonly;
+use crate::state::exec_limit::check_load_limits;
 use mlua::{
     chunk::ChunkMode,
     prelude::{LuaError, LuaResult, LuaValue},
@@ -38,12 +39,14 @@ fn lua_loader(lua: &Lua, modname: String) -> LuaResult<LuaValue> {
     if let Some(file_path) = search_path(&modname, &path) {
         match fs::read(&file_path) {
             Ok(buf) => {
-                return lua
+                let function = lua
                     .load(&buf)
                     .set_name(format!("={}", file_path.display()))
                     .set_mode(ChunkMode::Text)
-                    .into_function()
-                    .map(LuaValue::Function);
+                    .into_function()?;
+                // Scripts can call package.loaders[1] directly, skipping require's check.
+                check_load_limits(lua)?;
+                return Ok(LuaValue::Function(function));
             }
             Err(err) => {
                 return format!("cannot open '{}': {err}", file_path.display()).into_lua(lua);
@@ -100,6 +103,9 @@ pub fn require(lua: &Lua, name: String) -> LuaResult<LuaValue> {
         }));
     };
 
+    // This native call skips the VM's call interrupt. Propagate hard errors here.
+    // A pause still has to wait for the host to reach a yieldable instruction.
+    check_load_limits(lua)?;
     let result = match loader_fn.call::<LuaValue>((name.as_str(), loader_data))? {
         LuaValue::Nil => LuaValue::Boolean(true),
         val => val,

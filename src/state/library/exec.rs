@@ -1,8 +1,8 @@
 use super::finalize_readonly;
 use crate::state::{
     exec_limit::{
-        get_execution_limit, get_execution_time, get_state_execution_limit,
-        get_tick_remaining_millis,
+        get_execution_limit, get_execution_time, get_state_execution_limit, get_step_budget,
+        get_steps_used, get_tick_remaining_millis,
     },
     threads::next_yield_index,
 };
@@ -25,6 +25,14 @@ fn exec_time(lua: &Lua) -> LuaResult<LuaValue> {
     };
     let millis = i32::try_from(elapsed).map_err(LuaError::external)?;
     millis.into_lua(lua)
+}
+
+fn exec_step_budget(lua: &Lua) -> LuaResult<LuaValue> {
+    get_step_budget(lua).into_lua(lua)
+}
+
+fn exec_steps_used(lua: &Lua) -> LuaResult<LuaValue> {
+    get_steps_used(lua).map(|steps| steps as f64).into_lua(lua)
 }
 
 fn exec_tick_remaining(lua: &Lua) -> LuaResult<LuaValue> {
@@ -50,6 +58,8 @@ pub fn register(lua: &Lua) -> LuaResult<Table> {
             b"limit" => exec_limit(lua),
             b"time" => exec_time(lua),
             b"tick_remaining" => exec_tick_remaining(lua),
+            b"step_budget" => exec_step_budget(lua),
+            b"steps_used" => exec_steps_used(lua),
             _ => Ok(LuaValue::Nil),
         }
     })?;

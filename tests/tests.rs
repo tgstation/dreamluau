@@ -1,5 +1,6 @@
 #![allow(unused_must_use)]
 
+#[cfg(debug_assertions)]
 use glob::glob;
 use portpicker::pick_unused_port;
 use std::{
@@ -32,7 +33,27 @@ fn build() {
             "i686-unknown-linux-gnu"
         },
     );
-    let dylib_path = test_cdylib::build_current_project()
+    let dylib = if cfg!(debug_assertions) {
+        test_cdylib::build_current_project()
+    } else {
+        // test-cdylib always invokes cargo build without --release.
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "--locked", "--release"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        env::current_exe()
+            .unwrap()
+            .ancestors()
+            .find(|dir| dir.ends_with("release"))
+            .expect("release test executable")
+            .join(format!(
+                "{}dreamluau{}",
+                env::consts::DLL_PREFIX,
+                env::consts::DLL_SUFFIX
+            ))
+    };
+    let dylib_path = dylib
         .to_str()
         .expect("target path is invalid UTF-8")
         .replace(MAIN_SEPARATOR_STR, "/");
@@ -204,6 +225,10 @@ simple_test!(bytecode_roundtrip);
 
 simple_test!(compile_syntax_error);
 
+simple_test!(try_compile_error_line);
+
+simple_test!(try_compile_ok);
+
 simple_test!(usr_pushing);
 
 simple_test!(calling);
@@ -211,6 +236,7 @@ simple_test!(calling);
 simple_test!(sleeping);
 
 simple_test!(yielding);
+simple_test!(host_yield_after_sleep);
 
 simple_test!(reading);
 
@@ -248,6 +274,10 @@ simple_test!(memory_limits);
 
 simple_test!(isolated_conversion_caps);
 
+simple_test!(table_hash_unchanged);
+simple_test!(table_hash_nested_change);
+simple_test!(table_hash_limits);
+
 simple_test!(isolated_list_deep_copy);
 
 simple_test!(isolated_apis);
@@ -265,7 +295,33 @@ simple_test!(incremental_gc_step);
 simple_test!(warn_wrapper);
 
 simple_test!(tick_deadline);
+simple_test!(tick_deadline_before_run);
+simple_test!(preempt_stale_threads);
+simple_test!(execution_limit_before_run);
 
 simple_test!(optimization_level);
+simple_test!(mutable_globals_control);
+simple_test!(mutable_globals_bytecode);
+simple_test!(mutable_globals_source);
 
 simple_test!(state_stats);
+
+simple_test!(step_budget);
+simple_test!(step_budget_global);
+simple_test!(step_budget_reentry);
+simple_test!(step_budget_reentrant_awaken);
+simple_test!(step_budget_coroutine);
+
+simple_test!(load_source_steps);
+simple_test!(load_bytecode_steps);
+simple_test!(load_deadline);
+simple_test!(load_accounting);
+simple_test!(load_unused_import);
+simple_test!(load_pause);
+simple_test!(load_hard_limit);
+simple_test!(load_reentry);
+simple_test!(load_nested_module);
+simple_test!(loadstring_limits);
+
+simple_test!(forbid_yield);
+simple_test!(forbid_yield_reentry);

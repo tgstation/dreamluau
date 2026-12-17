@@ -1,8 +1,8 @@
-use super::{sleep::take_sleep_flag, util::entrypoint::remove_main_chunk};
+use super::util::entrypoint::remove_main_chunk;
 use meowtonin::{ByondResult, ByondValue, ToByond};
 use mlua::{
     prelude::{LuaError, LuaResult, LuaValue},
-    Lua, Thread,
+    Lua, MultiValue, Thread,
 };
 use std::{collections::VecDeque, os::raw::c_void};
 
@@ -10,6 +10,7 @@ pub struct NamedThread {
     pub(crate) name: String,
     pub(crate) thread: Thread,
     pub(crate) main_chunk: Option<*const c_void>,
+    pub(crate) pending_args: MultiValue,
 }
 
 impl Drop for NamedThread {
@@ -26,9 +27,13 @@ pub struct Threads {
     pub sleeps: VecDeque<NamedThread>,
 }
 
-pub fn push_yielded_thread(lua: &Lua, thread: NamedThread) -> LuaResult<Option<usize>> {
+pub fn push_yielded_thread(
+    lua: &Lua,
+    thread: NamedThread,
+    sleeping: bool,
+) -> LuaResult<Option<usize>> {
     let mut storage = lua.app_data_mut::<Threads>().unwrap();
-    if take_sleep_flag() {
+    if sleeping {
         storage.sleeps.push_back(thread);
         Ok(None)
     } else if let Some(index) = storage.yields.iter().position(Option::is_none) {

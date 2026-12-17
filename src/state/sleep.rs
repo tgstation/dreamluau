@@ -1,24 +1,74 @@
-use mlua::lua_State;
-use std::{
-    os::raw::c_int,
-    sync::atomic::{AtomicBool, Ordering},
+use crate::MainThread;
+use mlua::{
+    ffi::{luaL_error, lua_gettop, lua_isyieldable, lua_pushboolean, lua_yield},
+    lua_State,
 };
+use std::{cell::Cell, os::raw::c_int, ptr};
 
-extern "C" {
-    fn lua_yield(lua: *mut lua_State, n_results: c_int) -> c_int;
+#[derive(Clone, Copy)]
+pub(super) struct HostThread {
+    pub thread: *mut lua_State,
+    pub forbid_yield: bool,
+    pub sleeping: bool,
 }
 
-static SLEEP_FLAG: AtomicBool = AtomicBool::new(false);
+static HOST_THREAD: MainThread<Cell<HostThread>> = MainThread::new(Cell::new(HostThread {
+    thread: ptr::null_mut(),
+    forbid_yield: false,
+    sleeping: false,
+}));
 
 pub unsafe extern "C-unwind" fn sleep(lua: *mut lua_State) -> c_int {
-    SLEEP_FLAG.store(true, Ordering::Relaxed);
-    lua_yield(lua, 0)
+    // any depth, a sleep inside a script coroutine would never get awakened either
+    if HOST_THREAD.get().forbid_yield {
+        luaL_error(lua, c"sleep() is not allowed on this state".as_ptr());
+    }
+    // Luau can throw here. Only a successful yield from the host goes in DM's queue.
+    let result = lua_yield(lua, 0);
+    if is_host_thread(lua) {
+        set_sleep_flag();
+    }
+    result
 }
 
-pub fn set_sleep_flag() {
-    SLEEP_FLAG.store(true, Ordering::Relaxed);
+fn host_yield_forbidden(lua: *mut lua_State) -> bool {
+    let host = HOST_THREAD.get();
+    host.forbid_yield && lua == host.thread
 }
 
-pub fn take_sleep_flag() -> bool {
-    SLEEP_FLAG.swap(false, Ordering::Relaxed)
+pub unsafe extern "C-unwind" fn coroutine_isyieldable(lua: *mut lua_State) -> c_int {
+    let allowed = !host_yield_forbidden(lua) && lua_isyieldable(lua) != 0;
+    lua_pushboolean(lua, allowed.into());
+    1
+}
+
+pub unsafe extern "C-unwind" fn coroutine_yield(lua: *mut lua_State) -> c_int {
+    if host_yield_forbidden(lua) {
+        luaL_error(
+            lua,
+            c"coroutine.yield() cannot pause the host on this state - only yield inside a coroutine the script resumes itself".as_ptr(),
+        );
+    }
+    lua_yield(lua, lua_gettop(lua))
+}
+
+pub(super) fn replace_host_thread(host: HostThread) -> HostThread {
+    let previous = HOST_THREAD.get();
+    HOST_THREAD.set(host);
+    previous
+}
+
+pub(super) fn is_host_thread(thread: *mut lua_State) -> bool {
+    HOST_THREAD.get().thread == thread
+}
+
+pub(super) fn set_sleep_flag() {
+    HOST_THREAD.set(HostThread {
+        sleeping: true,
+        ..HOST_THREAD.get()
+    });
+}
+
+pub(super) fn host_is_sleeping() -> bool {
+    HOST_THREAD.get().sleeping
 }

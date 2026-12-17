@@ -1,4 +1,4 @@
-use super::{super::exec_limit::replace_privileged_execution, entrypoint::is_main_chunk};
+use super::{super::exec_limit::with_privileged_execution, entrypoint::is_main_chunk};
 use crate::{
     value::{ByondObject, LimitedObject},
     MainThread,
@@ -162,9 +162,9 @@ pub unsafe extern "C-unwind" fn dm_traceback(lua: *mut lua_State) -> i32 {
 }
 
 pub fn push_traceback_func(lua: &Lua, thread: &Thread) -> LuaResult<()> {
-    let bound = lua
-        .named_registry_value::<Function>("dm_traceback")?
-        .bind(thread)?;
+    let traceback = lua.named_registry_value::<Function>("dm_traceback")?;
+    // mlua runs Luau to bind arguments, which would charge the caller's budget on re-entry.
+    let bound = with_privileged_execution(|| traceback.bind(thread))?;
     TRACEBACK_STACK.with_borrow_mut(|stack| stack.push(bound));
     Ok(())
 }
@@ -192,11 +192,7 @@ pub fn get_traceback(
     let Some(func) = func else {
         return Ok(ByondValue::NULL);
     };
-    let prev = replace_privileged_execution(true);
-    let ret = func
-        .call::<String>(())
+    with_privileged_execution(|| func.call::<String>(()))
         .map(ByondValue::new_string_owned)
-        .map_err(ByondError::boxed);
-    replace_privileged_execution(prev);
-    ret
+        .map_err(ByondError::boxed)
 }

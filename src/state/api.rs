@@ -1,5 +1,5 @@
 use crate::{
-    state::{get_state, library::finalize_readonly, state_config, state_err},
+    state::{get_state, library::finalize_readonly, state_config, state_err, update_compiler},
     value::{convert_lua_args_with_budget, Value},
     MainThread,
 };
@@ -507,16 +507,12 @@ pub fn load_constants(
         .raw_set(name.as_str(), table)
         .map_err(ByondError::boxed)?;
 
-    let updated = {
-        let mut compiler_state = lua.app_data_mut::<StateCompiler>().unwrap();
-        let mut compiler = compiler_state.0.clone();
+    update_compiler(&lua, |mut compiler| {
         for (member, val) in entries.iter() {
             compiler = compiler
                 .add_library_constant(format!("{name}.{member}"), val.to_compile_constant());
         }
-        compiler_state.0 = compiler.clone();
         compiler
-    };
-    lua.set_compiler(updated);
+    });
     Ok(())
 }
